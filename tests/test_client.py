@@ -761,3 +761,153 @@ def test_article_upload_requires_the_configured_installation_path():
     assert resolve("/lab/api/v2/items/1/uploads/7") == item
     assert resolve("/api/v2/items/1/uploads/7") is None
     assert resolve("https://elab.example/app/download.php?f=file") is None
+
+
+# CL-28c: 画像でない添付（.txt など）の text/plain 応答は、元の名前が分かれば実体として受け取る
+@pytest.mark.parametrize("real_name", ["notes.md.txt", "plan.md", "data.csv", "log"])
+@patch("elab_doc_sync.client.requests.request")
+def test_download_upload_accepts_text_attachment(mock_req, client, real_name):
+    resp = MagicMock()
+    resp.raise_for_status.return_value = None
+    resp.content = "# 構想\n本文".encode("utf-8")
+    resp.headers = {"Content-Type": "text/plain;charset=UTF-8"}
+    mock_req.return_value = resp
+    data = client.download_upload(entity_type="experiments", entity_id=2612, upload_id=23108,
+                                  real_name=real_name)
+    assert data == resp.content
+
+
+# CL-28d: 元の名前が無い・画像やバイナリの名前のときは、text/plain を従来どおり拒否する
+@pytest.mark.parametrize("real_name", [None, "photo.png", "report.pdf"])
+@patch("elab_doc_sync.client.requests.request")
+def test_download_upload_rejects_text_for_binary_names(mock_req, client, real_name):
+    resp = MagicMock()
+    resp.raise_for_status.return_value = None
+    resp.content = b"proxy error"
+    resp.headers = {"Content-Type": "text/plain;charset=UTF-8"}
+    mock_req.return_value = resp
+    with pytest.raises(RuntimeError, match="format=binary"):
+        client.download_upload(entity_type="items", entity_id=1, upload_id=10, real_name=real_name)
+
+
+# CL-28e: .json の添付は受け取り、アップロードのメタデータ応答は拒否する
+@patch("elab_doc_sync.client.requests.request")
+def test_download_upload_json_attachment_vs_metadata(mock_req, client):
+    resp = MagicMock()
+    resp.raise_for_status.return_value = None
+    resp.headers = {"Content-Type": "application/json"}
+    mock_req.return_value = resp
+    resp.content = b'{"wells": 96}'
+    assert client.download_upload(entity_type="items", entity_id=1, upload_id=10,
+                                  real_name="recipe.json") == b'{"wells": 96}'
+    resp.content = b'{"id": 10, "real_name": "recipe.json", "long_name": "ab/abc.json"}'
+    with pytest.raises(RuntimeError):
+        client.download_upload(entity_type="items", entity_id=1, upload_id=10, real_name="recipe.json")
+    with pytest.raises(RuntimeError):
+        client.download_upload(entity_type="items", entity_id=1, upload_id=10, real_name="notes.txt")
+
+
+# CL-28f: text/html は .html の添付のときだけ受け取る
+@patch("elab_doc_sync.client.requests.request")
+def test_download_upload_html_only_for_html_names(mock_req, client):
+    resp = MagicMock()
+    resp.raise_for_status.return_value = None
+    resp.content = b"<html>page</html>"
+    resp.headers = {"Content-Type": "text/html; charset=UTF-8"}
+    mock_req.return_value = resp
+    assert client.download_upload(entity_type="items", entity_id=1, upload_id=10,
+                                  real_name="page.html") == resp.content
+    with pytest.raises(RuntimeError):
+        client.download_upload(entity_type="items", entity_id=1, upload_id=10, real_name="notes.txt")
+
+
+# CL-28g: push の既存添付との照合（strict）は、text/plain の添付でも止まらない
+@patch("elab_doc_sync.client.requests.request")
+def test_matching_upload_compares_text_attachment(mock_req, client):
+    import hashlib
+    from elab_doc_sync.sync import _matching_upload
+    body = "# 計画\n".encode("utf-8")
+    resp = MagicMock()
+    resp.raise_for_status.return_value = None
+    resp.headers = {"Content-Type": "text/plain;charset=UTF-8"}
+    resp.iter_content.return_value = [body]
+    resp.__enter__.return_value = resp
+    mock_req.return_value = resp
+    entry = {"id": 23108, "size": len(body), "url": "u"}
+    found = _matching_upload([entry], "plan.md.txt", len(body), hashlib.sha256(body).hexdigest(),
+                             client, "experiments", 2612, True, ())
+    assert found is entry
+
+
+# CL-28h: 一覧の SHA-256 があるときは、名前でなく本文の SHA-256 で実体かを決める
+@patch("elab_doc_sync.client.requests.request")
+def test_download_upload_verifies_sha256_of_text_response(mock_req, client):
+    import hashlib
+    body = b"real attachment"
+    resp = MagicMock()
+    resp.raise_for_status.return_value = None
+    resp.headers = {"Content-Type": "text/plain"}
+    mock_req.return_value = resp
+    digest = hashlib.sha256(body).hexdigest()
+    # 一致: 受け取る（メタデータと同じ形の JSON 添付も、名前に関係なく受け取る）
+    resp.content = body
+    assert client.download_upload(entity_type="items", entity_id=1, upload_id=10,
+                                  real_name="a.txt", expected_hash=digest) == body
+    meta_like = b'{"real_name": "x", "long_name": "y"}'
+    resp.headers = {"Content-Type": "application/json"}
+    resp.content = meta_like
+    assert client.download_upload(entity_type="items", entity_id=1, upload_id=10, real_name="a.json",
+                                  expected_hash=hashlib.sha256(meta_like).hexdigest()) == meta_like
+    # 不一致: .txt でも、プロキシのエラーページとして拒否する
+    resp.headers = {"Content-Type": "text/plain"}
+    resp.content = b"502 Bad Gateway"
+    with pytest.raises(RuntimeError, match="format=binary"):
+        client.download_upload(entity_type="items", entity_id=1, upload_id=10,
+                               real_name="a.txt", expected_hash=digest)
+
+
+# CL-28i: SHA-256 が無い旧添付は、一覧のサイズと本文のバイト数が違うと拒否する
+@patch("elab_doc_sync.client.requests.request")
+def test_download_upload_checks_size_without_sha256(mock_req, client):
+    resp = MagicMock()
+    resp.raise_for_status.return_value = None
+    resp.headers = {"Content-Type": "text/plain"}
+    mock_req.return_value = resp
+    resp.content = b"502 Bad Gateway"
+    with pytest.raises(RuntimeError, match="一致しませんでした"):
+        client.download_upload(entity_type="items", entity_id=1, upload_id=10,
+                               real_name="a.txt", expected_size=5000)
+    resp.content = b"hello"
+    assert client.download_upload(entity_type="items", entity_id=1, upload_id=10,
+                                  real_name="a.txt", expected_size=5) == b"hello"
+
+
+# CL-28j: サイズ 0 も有効な期待値。旧添付の MD5 でも本文を照合する。拒否の理由は表示で分かる
+@patch("elab_doc_sync.client.requests.request")
+def test_download_upload_zero_size_md5_and_reasons(mock_req, client):
+    import hashlib
+    resp = MagicMock()
+    resp.raise_for_status.return_value = None
+    resp.headers = {"Content-Type": "text/plain"}
+    mock_req.return_value = resp
+    resp.content = b"502 Bad Gateway"
+    with pytest.raises(RuntimeError, match="サイズ"):
+        client.download_upload(entity_type="items", entity_id=1, upload_id=10,
+                               real_name="empty.txt", expected_size=0)
+    resp.content = b""
+    assert client.download_upload(entity_type="items", entity_id=1, upload_id=10,
+                                  real_name="empty.txt", expected_size=0) == b""
+    resp.content = b"old file"
+    md5 = hashlib.md5(b"old file").hexdigest()
+    assert client.download_upload(entity_type="items", entity_id=1, upload_id=10,
+                                  real_name="old.txt", expected_hash=md5) == b"old file"
+    resp.content = b"502 Bad Gateway"
+    with pytest.raises(RuntimeError, match="ハッシュ"):
+        client.download_upload(entity_type="items", entity_id=1, upload_id=10,
+                               real_name="old.txt", expected_hash=md5)
+    # サイズが合っていても名前が合わなければ、サイズの不一致とは表示しない
+    resp.content = b"12345"
+    with pytest.raises(RuntimeError, match="名前が画像") as exc:
+        client.download_upload(entity_type="items", entity_id=1, upload_id=10,
+                               real_name="a.png", expected_size=5)
+    assert "サイズ" not in str(exc.value).split("eLabFTW")[0]
