@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import stat
 import tempfile
+import time
 import uuid
 
 from .result import progress
@@ -18,6 +19,25 @@ from .result import progress
 BACKUPS = ".elab-sync-backups"
 RECOVERY = ".elab-sync-recovery.json"
 DISPLACED_PREFIX = ".elab-displaced-"
+
+# Windows では、ウイルス対策・インデクサなどが直前に書いたファイルを数 ms 掴み、
+# os.replace が WinError 5（アクセス拒否）・32（共有違反）で失敗することがある。
+_WINDOWS = os.name == "nt"
+_REPLACE_RETRY_ERRORS = (5, 32)
+_REPLACE_RETRY_DELAYS = (0.01, 0.02, 0.05, 0.1, 0.2, 0.3)
+
+
+def _replace_with_retry(src, dst) -> None:
+    """os.replace。Windows の一時的な PermissionError だけ、短い間隔で再試行する。"""
+    for delay in _REPLACE_RETRY_DELAYS:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            if not _WINDOWS or getattr(exc, "winerror", None) not in _REPLACE_RETRY_ERRORS:
+                raise
+        time.sleep(delay)
+    os.replace(src, dst)
 
 
 def atomic_write(path: Path, data: str | bytes, mode: int | None = None, *, exclusive=False) -> None:
@@ -37,7 +57,7 @@ def atomic_write(path: Path, data: str | bytes, mode: int | None = None, *, excl
         if exclusive:
             os.link(name, path)
         else:
-            os.replace(name, path)
+            _replace_with_retry(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
 
