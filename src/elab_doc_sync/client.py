@@ -38,6 +38,71 @@ def server_id(base_url):
     return public_url(str(base_url)).rstrip("/")
 
 
+_BINARY_LOOKING_SUFFIXES = frozenset({
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tif", ".tiff",
+    ".pdf", ".zip", ".gz", ".7z", ".xlsx", ".xls", ".docx", ".doc", ".pptx",
+    ".mp4", ".webm", ".mov", ".avi", ".stl", ".step", ".stp", ".bin",
+})
+
+
+_HASH_ALGORITHMS = {32: "md5", 64: "sha256"}
+
+
+def _listed_hash_matches(content, listed_hash):
+    """一覧のハッシュ（SHA-256 または旧添付の MD5）と本文が一致するかを返す。
+
+    形式が分からない値は None（照合しない）。
+    """
+    if not isinstance(listed_hash, str) or not re.fullmatch(r"[A-Fa-f0-9]+", listed_hash):
+        return None
+    algorithm = _HASH_ALGORITHMS.get(len(listed_hash))
+    if algorithm is None:
+        return None
+    return hashlib.new(algorithm, content).hexdigest() == listed_hash.lower()
+
+
+def _text_response_problem(content_type, content, real_name, expected_hash=None,
+                           expected_size=None):
+    """format=binary のテキスト系応答が添付そのものでないと言える理由を返す（問題なしは None）。
+
+    一覧にハッシュ（expected_hash。SHA-256、旧添付は MD5）があるときは、それと
+    応答の本文のハッシュが一致するかだけで決める。プロキシのエラーページや、
+    アップロードのメタデータと同じ形の JSON 添付も、名前や形でなく実体で区別できる。
+    ハッシュが無く、一覧にサイズ（expected_size。0 も有効）があるときは、本文の
+    バイト数が一致しない応答を拒否したうえで、real_name から判定する。
+    どちらも分からないときは real_name だけで判定する。real_name も無い
+    （画像の取得など）ときは従来どおり受け取らない。
+    """
+    matched = _listed_hash_matches(content, expected_hash)
+    if matched is not None:
+        return None if matched else "一覧のハッシュと応答の本文が一致しませんでした。"
+    if expected_size is not None and len(content) != expected_size:
+        return "一覧のサイズと応答の本文のバイト数が一致しませんでした。"
+    if not real_name:
+        return "添付の名前が分からないため、テキスト系の応答は受け取れません。"
+    suffix = Path(real_name).suffix.lower()
+    ct = content_type.lower()
+    if "application/json" in ct:
+        if suffix != ".json":
+            return "JSON の応答ですが、添付の名前が .json ではありません。"
+        try:
+            data = json.loads(content)
+        except (ValueError, UnicodeDecodeError):
+            return None
+        # 添付のメタデータ応答（format=binary が効かなかった場合）は受け取らない
+        if isinstance(data, dict) and {"real_name", "long_name"} <= data.keys():
+            return "応答がアップロードのメタデータの形をしています。"
+        return None
+    if "text/html" in ct:
+        if suffix in (".html", ".htm"):
+            return None
+        return "HTML の応答ですが、添付の名前が .html ではありません。"
+    # text/plain: 画像・バイナリ形式の名前でなければ、テキストの添付として受け取る
+    if suffix in _BINARY_LOOKING_SUFFIXES:
+        return "text/plain の応答ですが、添付の名前が画像・バイナリ形式です。"
+    return None
+
+
 def upload_url(base_url, upload):
     """eLabFTW の一覧から、取得可能な添付の URL を組み立てる。"""
     if not upload.get("long_name") or not upload.get("real_name") or upload.get("storage") in (None, ""):
@@ -274,7 +339,10 @@ class ELabFTWClient:
                 digest.update(chunk)
         return digest.hexdigest()
 
-    def download_upload(self, *, entity_type: str, entity_id: int, upload_id: int) -> bytes:
+    def download_upload(self, *, entity_type: str, entity_id: int, upload_id: int,
+                        real_name: str | None = None,
+                        expected_hash: str | None = None,
+                        expected_size: int | None = None) -> bytes:
         """添付ファイル（画像含む全種別）のバイナリを返す。
 
         内部メソッド: このリポジトリ内でのみ使用。外部公開 API ではない。
@@ -285,15 +353,33 @@ class ELabFTWClient:
 
         eLabFTW API v2 は format=binary 成功時にファイルの実 MIME を返す。
         テキスト系 MIME（json/html/text）が返った場合はメタデータ応答や
-        プロキシ応答と判断し RuntimeError を送出する。
+        プロキシ応答の可能性があるため RuntimeError を送出する。ただし
+        real_name（添付の元の名前）から、その MIME が添付そのものの型と
+        分かる場合（.txt・.md・.csv などの text/plain、.json の JSON、
+        .html の HTML。text/plain は、画像・バイナリ形式の既知の拡張子以外すべて、
+        拡張子なしを含む）は実体として受け取る。JSON はアップロードの
+        メタデータ（real_name・long_name を持つ辞書）でないことも確かめる。
+        expected_hash（一覧の SHA-256。旧添付は MD5）があるときは、名前でなく
+        応答の本文のハッシュが一致するかだけで判定する（プロキシのエラーページを
+        添付として保存しない）。ハッシュが無く expected_size（一覧のサイズ）が
+        あるときは、本文のバイト数が一致することも求めたうえで名前で判定する。
+        照合の順序は、(1) ハッシュ（SHA-256 の 64 桁・MD5 の 32 桁。他の形式は
+        照合しない）があれば、それだけで決める（サイズは見ない）。(2) 無ければ
+        サイズ、(3) 名前の順。
+        ハッシュが無い添付では、プロキシのエラー応答のバイト数が一覧のサイズと
+        たまたま一致する場合や、サイズも無い場合は区別できない。
 
         Args:
             entity_type: items / experiments
             entity_id: エンティティ ID
             upload_id: アップロード ID
+            real_name: 添付の元のファイル名（分かる場合）
+            expected_hash: 一覧にある添付のハッシュ（SHA-256 または MD5。分かる場合）
+            expected_size: 一覧にある添付のバイト数（分かる場合）
 
         Raises:
-            RuntimeError: レスポンスがテキスト系（JSON/HTML/text）の場合
+            RuntimeError: 添付の型と合わないテキスト系（JSON/HTML/text）の応答の場合。
+                名前や型が合っていても、一覧のハッシュ・サイズと本文が一致しないとき
         """
         resp = self._req(
             "GET", f"/api/v2/{entity_type}/{entity_id}/uploads/{upload_id}",
@@ -302,10 +388,13 @@ class ELabFTWClient:
         )
         ct = resp.headers.get("Content-Type", "")
         if any(t in ct for t in ("application/json", "text/html", "text/plain")):
-            raise RuntimeError(
-                f"画像のバイナリ取得に失敗しました（upload #{upload_id}: Content-Type={ct}）。"
-                f"eLabFTW が format=binary に対応していない可能性があります"
-            )
+            problem = _text_response_problem(ct, resp.content, real_name, expected_hash,
+                                             expected_size)
+            if problem:
+                raise RuntimeError(
+                    f"添付のバイナリ取得に失敗しました（upload #{upload_id}: Content-Type={ct}）。"
+                    f"{problem}eLabFTW が format=binary に対応していない可能性があります"
+                )
         return resp.content
 
     # ── categories ───────────────────────────────────────────

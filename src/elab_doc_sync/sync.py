@@ -1297,6 +1297,15 @@ def _publish_download(dest, data, backup, expected, default_mode):
         atomic_write(dest, data, mode=mode, exclusive=True)
 
 
+def _listed_hash(upload):
+    """一覧の sha256・hash から、照合できる形式（SHA-256 の 64 桁、旧添付の MD5 の 32 桁）の値を返す。"""
+    for field in ("sha256", "hash"):
+        value = upload.get(field)
+        if isinstance(value, str) and re.fullmatch(r"(?:[A-Fa-f0-9]{64}|[A-Fa-f0-9]{32})", value):
+            return value
+    return None
+
+
 def _download_attachments(entity: str, entity_id: int, client: ELabFTWClient, attachments_dir: Path, strict: bool = False,
                           keep_existing: bool = False, uploads=None, exclusive_paths=(), backup=None, expected_files=None, keep_paths=(), digests=None) -> None:
     """リモートの非画像添付ファイルをローカルにダウンロードする。
@@ -1348,7 +1357,9 @@ def _download_attachments(entity: str, entity_id: int, client: ELabFTWClient, at
         try:
             overwriting = dest.exists()
             orig_mode = dest.stat().st_mode & 0o777 if overwriting else None
-            data = client.download_upload(entity_type=entity, entity_id=entity_id, upload_id=u["id"])
+            data = client.download_upload(entity_type=entity, entity_id=entity_id, upload_id=u["id"],
+                                          real_name=rn, expected_hash=_listed_hash(u),
+                                          expected_size=int(u["filesize"]) if str(u.get("filesize", "")).isdigit() else None)
             if digests is not None:
                 digests[dest] = hashlib.sha256(data).hexdigest()
             if expected_files is not None:
