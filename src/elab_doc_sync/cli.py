@@ -3072,7 +3072,7 @@ def run_category(args, echo=None) -> CommandResult:
         res.data.update(entity=entity_type, categories=[{"id": c["id"], "title": c.get("title")} for c in cats])
         for c in cats:
             res.say(f"  #{c['id']}  {c.get('title', '?')}")
-        res.say("  ※ 読み取り権限のないカテゴリは一覧に表示されません。文書のカテゴリは「category show」で確認できます")
+        res.say("  ※ API キーの現在のチームのカテゴリを表示します。一覧にないカテゴリは、文書のカテゴリを「category show」で確認できます")
         return res
 
     entity_type = _normalize_entity(direct_entity)
