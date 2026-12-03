@@ -75,3 +75,12 @@ def sample_config_path(tmp_path):
 def _no_update_check(monkeypatch):
     """テスト中に新バージョン確認でネットワークへ出ないようにする。"""
     monkeypatch.setenv("ELAB_SYNC_NO_UPDATE_CHECK", "1")
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_api_key(monkeypatch):
+    """開発者の環境の ELABFTW_API_KEY が設定ファイルのキーを上書きして、試験の結果を変えないようにする。
+
+    試験で使うときは、各試験が monkeypatch.setenv で明示的に設定する。
+    """
+    monkeypatch.delenv("ELABFTW_API_KEY", raising=False)

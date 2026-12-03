@@ -795,7 +795,8 @@ def test_preview_classifies_referenced_uploads_by_name_and_digest(project, capsy
     for name in ('new.png', 'file.pdf', 'keep.pdf', 'unknown.pdf'):
         (root / 'docs' / name).write_bytes(b'local')
     (root / 'docs/a.md').write_text(
-        '![追加](new.png) [置換](file.pdf) [同一](keep.pdf) [不明](unknown.pdf) [欠落](absent.pdf)')
+        '![追加](new.png) [置換](file.pdf) [同一](keep.pdf) [不明](unknown.pdf) [欠落](absent.pdf)',
+        encoding='utf-8')
     CLIENTS[0].list_uploads.return_value = [
         {'id': 10, 'real_name': 'file.pdf', 'sha256': '0' * 64, 'filesize': 5},
         {'id': 11, 'real_name': 'keep.pdf', 'sha256': hashlib.sha256(b'local').hexdigest(), 'filesize': 5},

@@ -5,6 +5,14 @@
 - VS Code 拡張 0.5.0 で、検索した記事を Markdown として開けるようにした。未取得の記事は保存先を確認して取り込む。
 - 同期一覧に複数文書の送信・取得を追加した。差分のサイドバーで、本文が参照する添付の追加・差し替え・欠落をファイル名で確認できる。
 
+### 修正
+
+- Windows で、ウイルス対策ソフトなどが直前に書いたファイルを一時的に掴んでいるために、状態ファイルなどの書き込み（`os.replace`）が `WinError 5`（アクセス拒否）・`WinError 32`（共有違反）で失敗することがある問題を修正した。この 2 つのときだけ最大約 0.7 秒、短い間隔で再試行し、それでも失敗すれば従来どおりエラーにする（一時ファイルは削除する）。Windows 以外の動作は変わらない。
+- `esync category list --entity items` が、カテゴリではなくリソースのテンプレートの一覧（ID とテンプレート名）を表示していた。eLabFTW 5.3 以降は `/api/v2/items_types` がテンプレートの一覧になっているため（5.6.15 で確認）。カテゴリは `/api/v2/teams/current/resources_categories` から取得するようにした。この API がない 5.2 以前（400 / 404）では、従来どおり `items_types` を使う。
+  - 同じ一覧を使う、push・`esync category set` のカテゴリ名から ID への解決と、pull のカテゴリ ID から名前への解決も正しいカテゴリで行う。これまでは、テンプレートの一覧に同じ名前がないカテゴリ名は「見つかりません」になり、pull ではテンプレート名をカテゴリ名として扱うことがあった。
+- `esync category list --entity experiments` が 400 エラーになっていた（`/api/v2/experiments_categories` という API はない）。`/api/v2/teams/current/experiments_categories`（eLabFTW 4.9 以降）から取得するようにした。
+- `esync category list` の注記を、API キーの現在のチームのカテゴリを表示する旨に改めた。
+
 ## v1.5.0（未リリース）
 
 ### 追加
