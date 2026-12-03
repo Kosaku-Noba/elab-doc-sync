@@ -2,6 +2,7 @@
 import copy
 import html as _html
 import json
+import os
 import re
 import sys
 from argparse import Namespace
@@ -234,6 +235,78 @@ def test_atomic_write_keeps_existing_on_replace_error(tmp_path):
             atomic_write(note, 'after')
     assert note.read_text(encoding='utf-8') == 'before'
     assert list(tmp_path.iterdir()) == [note]
+
+
+def _transient_error(winerror):
+    exc = PermissionError(13, 'denied')
+    exc.winerror = winerror
+    return exc
+
+
+@pytest.mark.parametrize('winerror', [5, 32])
+def test_atomic_write_retries_transient_windows_replace_error(tmp_path, monkeypatch, winerror):
+    from elab_doc_sync import safety
+    note = tmp_path / 'note.md'
+    note.write_text('before')
+    real = os.replace
+    calls = []
+
+    def flaky(src, dst):
+        calls.append(src)
+        if len(calls) <= 2:
+            raise _transient_error(winerror)
+        real(src, dst)
+
+    monkeypatch.setattr(safety, '_WINDOWS', True)
+    monkeypatch.setattr(safety.time, 'sleep', lambda _s: None)
+    monkeypatch.setattr(safety.os, 'replace', flaky)
+    atomic_write(note, 'after')
+    assert len(calls) == 3
+    assert note.read_text(encoding='utf-8') == 'after'
+    assert list(tmp_path.iterdir()) == [note]
+
+
+def test_atomic_write_gives_up_on_persistent_windows_replace_error(tmp_path, monkeypatch):
+    from elab_doc_sync import safety
+    note = tmp_path / 'note.md'
+    note.write_text('before')
+    calls = []
+
+    def always(src, dst):
+        calls.append(src)
+        raise _transient_error(5)
+
+    monkeypatch.setattr(safety, '_WINDOWS', True)
+    monkeypatch.setattr(safety.time, 'sleep', lambda _s: None)
+    monkeypatch.setattr(safety.os, 'replace', always)
+    with pytest.raises(PermissionError):
+        atomic_write(note, 'after')
+    assert len(calls) == len(safety._REPLACE_RETRY_DELAYS) + 1
+    assert note.read_text(encoding='utf-8') == 'before'
+    assert list(tmp_path.iterdir()) == [note]
+
+
+def test_atomic_write_does_not_retry_other_errors(tmp_path, monkeypatch):
+    from elab_doc_sync import safety
+    note = tmp_path / 'note.md'
+    calls = []
+
+    def other(src, dst):
+        calls.append(src)
+        raise _transient_error(1314)
+
+    monkeypatch.setattr(safety, '_WINDOWS', True)
+    monkeypatch.setattr(safety.os, 'replace', other)
+    with pytest.raises(PermissionError):
+        atomic_write(note, 'after')
+    assert len(calls) == 1
+    monkeypatch.setattr(safety, '_WINDOWS', False)
+    calls.clear()
+    monkeypatch.setattr(safety.os, 'replace', lambda s, d: calls.append(s) or (_ for _ in ()).throw(_transient_error(5)))
+    with pytest.raises(PermissionError):
+        atomic_write(note, 'after')
+    assert len(calls) == 1
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_concurrent_writer_is_rejected(tmp_path):
