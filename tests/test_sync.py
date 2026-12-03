@@ -1419,3 +1419,28 @@ def test_sync_links_failure_reports_each_target_and_continues(capsys):
     out = capsys.readouterr().out
     assert "実験ノート #99 へのリンク追加に失敗しました: HTTP 404（見つかりません）" in out
     assert "#100" not in out and "secret" not in out
+
+
+# S-97b: _download_attachments は添付の元の名前を download_upload に渡す（text/plain の判定用）
+def test_download_attachments_passes_real_name(tmp_path):
+    att_dir = tmp_path / "attachments"
+    client = MagicMock()
+    client.list_uploads.return_value = [
+        {"real_name": "concept.md.txt", "filesize": 5, "id": 23108, "hash": "a" * 64},
+    ]
+    client.download_upload.return_value = b"hello"
+    _download_attachments("experiments", 2612, client, att_dir)
+    client.download_upload.assert_called_once_with(
+        entity_type="experiments", entity_id=2612, upload_id=23108,
+        real_name="concept.md.txt", expected_hash="a" * 64, expected_size=5)
+    assert (att_dir / "concept.md.txt").read_bytes() == b"hello"
+
+
+# S-97c: 一覧の sha256 が不正な形式でも、hash に照合できる値があればそれを使う
+def test_listed_hash_picks_a_usable_value():
+    from elab_doc_sync.sync import _listed_hash
+    good = "b" * 64
+    assert _listed_hash({"sha256": "nope", "hash": good}) == good
+    assert _listed_hash({"hash": "c" * 32}) == "c" * 32
+    assert _listed_hash({"sha256": "", "hash": "xyz"}) is None
+    assert _listed_hash({}) is None
