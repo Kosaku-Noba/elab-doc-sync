@@ -152,7 +152,7 @@ async function activate(context) {
         if (selected.error) throw new Error(selected.error);
         if (diffResult.documents.length > 1 && !selected.selector) throw new Error('送信先を区別できるよう設定でターゲットに一意の title を付けてください。');
         if (!selected.preview_token || selected.local_body == null) {
-            throw new Error('esync CLI を 1.5.1 以降に更新してください。');
+            throw new Error('esync CLI を 1.5.0 以降に更新してください。');
         }
         const options = selected.selector ? ['--target=' + selected.selector] : [];
         if (token?.isCancellationRequested) return;

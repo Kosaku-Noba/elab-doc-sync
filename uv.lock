@@ -370,7 +370,7 @@ wheels = [
 
 [[package]]
 name = "elab-doc-sync"
-version = "1.5.1"
+version = "1.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "idna" },

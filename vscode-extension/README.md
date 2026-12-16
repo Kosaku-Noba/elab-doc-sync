@@ -4,7 +4,7 @@ VS Code の左端にある esync アイコンから、編集中の Markdown の�
 
 ## セットアップ
 
-1. elab-doc-sync のリポジトリ直下で `uv tool install --force .` を実行します。`esync --version` で 1.5.1 以降が表示されることを確認します。
+1. elab-doc-sync のリポジトリ直下で `uv tool install --force .` を実行します。`esync --version` で 1.5.0 以降が表示されることを確認します。
 2. [GitHub Releases](https://github.com/Kosaku-Noba/elab-doc-sync/releases) の該当版の Assets から VSIX を取得します。開発版は下の「VSIX の作成」にある Actions 成果物を使えます。VS Code 1.85 以降のコマンドパレットで「Extensions: Install from VSIX...」を選び、`esync-0.5.0.vsix` を開きます。ソースから使う場合は、先に下の「VSIX の作成」を実行し、`dist/` にできたファイルを選びます。
 3. `.elab-sync.yaml` があるディレクトリをワークスペースフォルダーとして開きます。接続先や API キーは CLI と共通です。環境変数を使う場合は、VS Code の拡張ホストからも参照できるようにしてください。
 
