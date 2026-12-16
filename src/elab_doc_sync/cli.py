@@ -27,6 +27,7 @@ from .config import read_config as load_config, BODY_FORMAT_INIT, _read_yaml_tex
 from .merge import merge_text
 from .sync import EachDocsSyncer, ConflictError, _shell_quote, _download_images, _compute_file_hash, _is_image, _normalize_remote_image_urls, _download_attachments, _localize_attachment_links, _linked_article_upload_ids, _rewrite_elab_links_to_local, REMOTE_FIELD_LABELS, _remote_markdown, _MD_OPTS
 from .search import entity_url
+from .sync import resolve_title
 from . import sync_log
 from .result import CommandResult, cli_echo, progress, error_text, redact_url_credentials, returns_partial_result
 from . import update_check
@@ -1126,7 +1127,8 @@ def _pull_each_entity(client, syncer, target, project_root, docs_dir,
                 raise ConflictError(f"{old_name}: {state}。esync diff で確認してください")
             # Both sides changed: merge the remote body into the local edits.
             merge = state == "競合" and not is_temp_export
-            metadata_pending = merge and syncer._has_meta_changed(old_name, Path(old_name).stem, target.category, target.tags)
+            metadata_pending = merge and syncer._has_meta_changed(
+                old_name, resolve_title(status["body"], old_name, target), target.category, target.tags)
             if state == "送信待ち":
                 progress(f"  [{title}] ローカル編集を保持（送信待ち）")
                 if report is not None:
