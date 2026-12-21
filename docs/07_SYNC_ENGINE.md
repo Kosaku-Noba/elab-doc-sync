@@ -1,5 +1,7 @@
 # 同期エンジン
 
+[English](en/07_SYNC_ENGINE.md) | 日本語
+
 → [API リファレンス](06_API_REFERENCE.md) | [性能仕様](08_PERFORMANCE.md)
 
 ## 状態判定

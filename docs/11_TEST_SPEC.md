@@ -1,5 +1,7 @@
 # テスト仕様書
 
+[English](en/11_TEST_SPEC.md) | 日本語
+
 → [要求仕様](10_REQUIREMENTS.md) | [プロジェクト概要](01_README.md)
 
 ## 1. 概要

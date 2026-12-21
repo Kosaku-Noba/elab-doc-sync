@@ -1,5 +1,7 @@
 # 設計判断記録
 
+[English](en/12_DESIGN_DECISIONS.md) | 日本語
+
 → [要求仕様](10_REQUIREMENTS.md) | [テスト仕様](11_TEST_SPEC.md)
 
 ## v1.0での変更

@@ -1,5 +1,7 @@
 # システムアーキテクチャ
 
+[English](en/02_SYSTEM_OVERVIEW.md) | 日本語
+
 → [プロジェクト概要](01_README.md) | [セットアップ](03_SETUP_GUIDE.md)
 
 ## ディレクトリ構成

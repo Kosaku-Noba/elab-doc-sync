@@ -4,10 +4,14 @@
 
 Work with eLabFTW experiments and resources directly from a local Markdown workspace. The extension wraps the esync CLI rather than implementing a separate synchronization engine.
 
+## Display language
+
+The extension follows VS Code’s display language. Select **Configure Display Language** from the Command Palette and restart VS Code. Japanese uses the Japanese UI. All other locales use English. The extension passes this selection to the CLI through `ESYNC_LANG` for each command. Use a CLI build that includes language support to get matching diagnostics.
+
 ## Install
 
 1. Install the CLI following the [English guide](../README.en.md), and verify `esync --version`. Extension v0.5.0 requires esync v1.5.0 or later.
-2. Download the matching VSIX from [GitHub Releases](https://github.com/Kosaku-Noba/elab-doc-sync/releases). In VS Code 1.85 or later, open the Command Palette and choose **Extensions: Install from VSIX...**.
+2. For an unreleased checkout, [build the VSIX from source](#build-from-source) or extract it from the pull request’s `esync-vsix` CI artifact. For published versions, download the matching VSIX from [GitHub Releases](https://github.com/Kosaku-Noba/elab-doc-sync/releases). In VS Code 1.85 or later, open the Command Palette and choose **Extensions: Install from VSIX...**.
 3. Open a trusted workspace folder containing `.elab-sync.yaml`. The extension uses the CLI's connection profiles and API keys. If the CLI is not on PATH, set `esync.executable` to its absolute executable path. Environment variables must be accessible to the extension host.
 
 ## Typical workflow
@@ -20,26 +24,24 @@ Work with eLabFTW experiments and resources directly from a local Markdown works
 
 The active-file status is also shown in the status bar, and the Explorer can display status decorations.
 
-## Current Japanese UI labels
+## Follow the illustrated guide
 
-The Japanese labels below will help English-speaking users identify the main commands and views in the existing extension.
+The [English walkthrough](docs/guide.en.md) uses screenshots from the Japanese version. These labels identify the corresponding controls in English.
 
-| Japanese label | Meaning |
+| Japanese | English |
 |---|---|
-| 開いている文書 | Active document |
-| プロジェクト全体の同期一覧 | Project synchronization list |
-| 記事を検索 | Search entries |
-| 差分を確認 | Review diff |
-| 送信する変更を確認 | Review outgoing changes |
+| 開いている文書 | Active Document |
+| プロジェクト全体の同期一覧 | Project Sync Status |
+| 記事を検索 | Search Entries |
+| 差分を確認 | Review Changes |
+| 送信する変更を確認 | Review Outgoing Changes |
 | eLabFTW に送信 | Push to eLabFTW |
 | eLabFTW から取り込む | Pull from eLabFTW |
-| 両方の変更をマージする | Merge both sides' changes |
-| 文書を選んで送信・取得 | Select documents to push/pull |
-| まとめて実行 | Execute selected operations |
-| 同期ログを表示 | Show synchronization log |
-| テンプレートから新規文書を作成 | Create a document from a template |
-
-See the [illustrated Japanese guide](docs/guide.md) for screenshots of the extension.
+| 両方の変更をマージする | Merge Both Sides |
+| 文書を選んで送信・取得 | Select Documents to Push or Pull |
+| まとめて実行 | Sync Selected Documents |
+| 同期ログを表示 | Show Sync Log |
+| テンプレートから新規文書を作成 | Create Document from Template |
 
 ## Safety and troubleshooting
 

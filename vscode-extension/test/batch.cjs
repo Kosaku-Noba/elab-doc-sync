@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const vscode = require('vscode');
+const japanese = require('../i18n').forLanguage(vscode.env.language).language === 'ja';
 const { batchSync } = require('../batch');
 
 exports.run = async function () {
@@ -37,15 +38,15 @@ exports.run = async function () {
         assert.equal(writes.length, 0);
         approve = true;
         await perform();
-        assert.match(counts[1], /送信 1 件・取得 1 件/);
+        assert.match(counts[1], japanese ? /送信 1 件・取得 1 件/ : /Push 1 · Pull 1/);
         assert.ok(writes[0].includes('--target=notes') && writes[0].includes('--expect-preview'));
         assert.ok(writes[1].includes('--incoming-only') && writes[1].includes('--expect-path=notes/1.md'));
         changed = true;
-        await assert.rejects(perform(), /1\/2 件完了.*取得.*停止/);
+        await assert.rejects(perform(), japanese ? /1\/2 件完了.*取得.*停止/ : /1\/2 completed.*Stopped at Pull/);
         assert.equal(writes.length, 3);
         assert.equal(refreshes, 2);
         recovery = true;
-        await assert.rejects(perform(), /復旧待ち/);
+        await assert.rejects(perform(), japanese ? /復旧待ち/ : /awaiting recovery/);
         assert.equal(writes.length, 3);
     } finally {
         vscode.window.showQuickPick = old;

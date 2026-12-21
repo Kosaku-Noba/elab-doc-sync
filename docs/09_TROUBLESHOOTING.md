@@ -1,5 +1,7 @@
 # トラブルシューティング
 
+[English](en/09_TROUBLESHOOTING.md) | 日本語
+
 → [性能仕様](08_PERFORMANCE.md) | [要求仕様](10_REQUIREMENTS.md)
 
 ## よくあるエラーと対処法

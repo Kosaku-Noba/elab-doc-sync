@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const vscode = require('vscode');
+const japanese = require('../i18n').forLanguage(vscode.env.language).language === 'ja';
 const { statusBarView, fileDecoration } = require('../status');
 
 async function until(check, message) {
@@ -15,28 +16,28 @@ async function until(check, message) {
 
 function helpers() {
     const doc = state => ({ doc: { state, target: 'Lab', entity_id: 7 } });
-    assert.match(statusBarView([doc('送信待ち')]).text, /cloud-upload.*送信待ち$/);
-    assert.match(statusBarView([doc('最新'), doc('競合')]).text, /warning.*競合（送信先 2 件）/,
+    assert.match(statusBarView([doc('送信待ち')]).text, japanese ? /cloud-upload.*送信待ち$/ : /cloud-upload.*Pending push$/);
+    assert.match(statusBarView([doc('最新'), doc('競合')]).text, japanese ? /warning.*競合（送信先 2 件）/ : /warning.*Conflict \(2 targets\)/,
         'show the state that needs attention first');
     assert.equal(statusBarView([]), undefined);
     assert.equal(fileDecoration(['送信待ち']).badge, 'M');
     assert.equal(fileDecoration(['送信待ち', '競合']).badge, '!');
     assert.equal(fileDecoration(['最新']), undefined, 'no badge for documents in sync');
     assert.equal(fileDecoration(['最新', 'リモート削除']).badge, 'D', 'a deleted article is not hidden by another target');
-    assert.match(statusBarView([doc('最新'), doc('リモート削除')]).text, /trash.*リモート削除/);
+    assert.match(statusBarView([doc('最新'), doc('リモート削除')]).text, japanese ? /trash.*リモート削除/ : /trash.*Deleted on server/);
     assert.equal(fileDecoration(['最新', '新しい状態']).badge, '?', 'an unknown state comes before 最新');
     const stale = state => ({ ...doc(state), stale: true });
     const failed = statusBarView([stale('最新')], ['Lab — HTTP 401']);
-    assert.match(failed.text, /error.*取得できません（前回: 最新）/, 'do not present a stale state as current');
-    assert.match(failed.tooltip, /HTTP 401[\s\S]*最新（前回取得）/);
+    assert.match(failed.text, japanese ? /error.*取得できません（前回: 最新）/ : /error.*unavailable \(previously Up to date\)/, 'do not present a stale state as current');
+    assert.match(failed.tooltip, japanese ? /HTTP 401[\s\S]*最新（前回取得）/ : /HTTP 401[\s\S]*Up to date \(previous result\)/);
     const partial = statusBarView([doc('競合'), stale('最新')], ['Other — 設定を読み込めません']);
-    assert.match(partial.text, /warning\) esync: 競合（送信先 2 件） \$\(warning\)$/,
+    assert.match(partial.text, japanese ? /warning\) esync: 競合（送信先 2 件） \$\(warning\)$/ : /warning\) esync: Conflict \(2 targets\) \$\(warning\)$/,
         'a state fetched now is not shown as stale because another project failed');
-    assert.match(partial.tooltip, /最新（前回取得）[\s\S]*設定を読み込めません/);
-    assert.match(statusBarView([], ['Lab — HTTP 401']).text, /取得できません$/);
-    assert.match(statusBarView([stale('競合')]).text, /sync~spin\) esync: 競合（更新中）$/,
+    assert.match(partial.tooltip, japanese ? /最新（前回取得）[\s\S]*設定を読み込めません/ : /Up to date \(previous result\)[\s\S]*設定を読み込めません/);
+    assert.match(statusBarView([], ['Lab — HTTP 401']).text, japanese ? /取得できません$/ : /unavailable$/);
+    assert.match(statusBarView([stale('競合')]).text, japanese ? /sync~spin\) esync: 競合（更新中）$/ : /sync~spin\) esync: Conflict \(refreshing\)$/,
         'a result being refreshed is shown as updating, not as current');
-    assert.match(statusBarView([doc('送信待ち'), stale('競合')]).text, /cloud-upload\) esync: 送信待ち（送信先 2 件）$/,
+    assert.match(statusBarView([doc('送信待ち'), stale('競合')]).text, japanese ? /cloud-upload\) esync: 送信待ち（送信先 2 件）$/ : /cloud-upload\) esync: Pending push \(2 targets\)$/,
         'pick the state fetched now over a result still being refreshed');
 }
 
@@ -48,7 +49,7 @@ exports.run = async function () {
     const api = await vscode.extensions.getExtension('elab-doc-sync.esync').activate();
     const note = vscode.Uri.file(path.join(root, 'p1/docs/note.md'));
     await vscode.window.showTextDocument(note);
-    await until(() => api.statusBar.text.includes('送信待ち'), 'status bar shows the state of the open document');
+    await until(() => api.statusBar.text.includes(japanese ? '送信待ち' : 'Pending push'), 'status bar shows the state of the open document');
     // ステータスバーから、表示した送信先の差分を開く。
     const { command, arguments: args } = api.statusBar.command;
     assert.equal(command, 'esync.previewFromStatusBar');
@@ -58,7 +59,7 @@ exports.run = async function () {
     assert.ok(tab.input instanceof vscode.TabInputTextDiff, 'open a side-by-side diff');
     assert.equal(tab.input.original.scheme, 'esync-snapshot');
     assert.equal(tab.input.modified.scheme, 'esync-preview');
-    assert.match(tab.label, /前回の同期 ↔ 送信する内容（Lab #42）/);
+    assert.match(tab.label, japanese ? /前回の同期 ↔ 送信する内容（Lab #42）/ : /Last sync ↔ Outgoing content \(Lab #42\)/);
     assert.equal((await vscode.workspace.openTextDocument(tab.input.original)).getText(), '# old');
     const modified = await vscode.workspace.openTextDocument(tab.input.modified);
     assert.equal(modified.getText(), '# new');
@@ -93,7 +94,7 @@ async function pullAndResolve(api, root, note, calls) {
     await fs.writeFile(bin('diff.json'), JSON.stringify({ documents: [incoming] }));
     await api.preview(note);
     const comparison = vscode.window.tabGroups.activeTabGroup.activeTab;
-    assert.match(comparison.label, /eLabFTW の現在の本文/);
+    assert.match(comparison.label, japanese ? /eLabFTW の現在の本文/ : /Current eLabFTW body/);
     const incomingDiff = /** @type {vscode.TabInputTextDiff} */ (comparison.input);
     assert.equal(incomingDiff.modified.scheme, 'esync-review');
     assert.equal((await vscode.workspace.openTextDocument(incomingDiff.modified)).getText(), incoming.remote_body);
@@ -113,14 +114,14 @@ async function pullAndResolve(api, root, note, calls) {
     await write('pull.json', { dry_run: false, documents: [pulled], conflict_files: [note.fsPath] });
     await vscode.window.showTextDocument(note);
     await vscode.commands.executeCommand('esync.refresh');
-    await until(() => api.statusBar.text.includes('競合'), 'status bar shows the conflict');
+    await until(() => api.statusBar.text.includes(japanese ? '競合' : 'Conflict'), 'status bar shows the conflict');
 
     let before = (await calls()).length;
     await vscode.commands.executeCommand('esync.pull', note);
     let run = (await calls()).slice(before);
     assert.ok(run.includes('pull --json --dry-run --target=Lab --expect-id=42 --expect-server=https://example.test --expect-entity=items -- ' + note.fsPath), 'check what will be pulled first');
     assert.ok(run.includes('pull --json --target=Lab --expect-id=42 --expect-server=https://example.test --expect-entity=items -- ' + note.fsPath), 'pull only the selected document');
-    assert.deepEqual(asked, ['取り込む']);
+    assert.deepEqual(asked, [(japanese ? '取り込む' : 'Pull')]);
     assert.equal(vscode.window.activeTextEditor?.document.uri.fsPath, note.fsPath, 'open the file to resolve the markers');
 
     before = (await calls()).length;
@@ -129,7 +130,7 @@ async function pullAndResolve(api, root, note, calls) {
     before = (await calls()).length;
     await vscode.commands.executeCommand('esync.adoptRemote', note);
     assert.ok((await calls()).slice(before).includes('pull --json --force --target=Lab --expect-id=42 --expect-server=https://example.test --expect-entity=items -- ' + note.fsPath));
-    assert.deepEqual(asked.slice(1), ['ローカルの内容で上書き', 'eLabFTW の内容で上書き'], 'confirm before overwriting');
+    assert.deepEqual(asked.slice(1), japanese ? ['ローカルの内容で上書き', 'eLabFTW の内容で上書き'] : ['Overwrite with Local Content', 'Overwrite with eLabFTW Content'], 'confirm before overwriting');
 
     // 拒否したら CLI を実行しない。
     api.dialogs.confirm = async () => false;
@@ -162,8 +163,8 @@ async function pullAndResolve(api, root, note, calls) {
     run = (await calls()).slice(before);
     assert.ok(run.includes('mv --target=Lab --expect-id=42 --expect-server=https://example.test --expect-entity=items -- ' + path.join(root, 'p1/docs/note.md') + ' ' + moved.fsPath),
         'move the mapping from the old name to the renamed file');
-    assert.ok(asked.includes('紐付けを移して続ける'));
-    assert.match(messages[0], /記事 #42（https:\/\/example\.test のリソース） との紐付けを moved\.md に移します/,
+    assert.ok(asked.includes((japanese ? '紐付けを移して続ける' : 'Move Link and Continue')));
+    assert.match(messages[0], japanese ? /記事 #42（https:\/\/example\.test のリソース） との紐付けを moved\.md に移します/ : /entry #42 \(Resource on https:\/\/example\.test\) to moved\.md/,
         'name the server and type before moving the link');
     assert.ok(run.some(line => line.startsWith('pull --json --dry-run --target=Lab')), 'pull after moving the mapping');
 

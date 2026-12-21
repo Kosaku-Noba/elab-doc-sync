@@ -1,5 +1,7 @@
 # 設定ファイル仕様
 
+[English](en/04_CONFIGURATION.md) | 日本語
+
 → [セットアップ](03_SETUP_GUIDE.md) | [CLI リファレンス](05_CLI_REFERENCE.md)
 
 ## ファイル: `.elab-sync.yaml`

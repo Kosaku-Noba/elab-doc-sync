@@ -1,4 +1,5 @@
 const vscode = require('vscode');
+const { t, stateLabel, baseLabelFor, entityLabel } = require('./i18n').forLanguage(vscode.env.language);
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
@@ -25,7 +26,7 @@ async function fingerprint(file) {
 async function loadDiff(folder, file, options, token) {
     const result = await run(folder, ['diff', '--json', '--bodies', ...options, '--', file.fsPath], { token });
     if (result.code !== 0 && !(result.code === 1 && result.stdout.trim())) {
-        throw new Error(result.stderr.trim() || '差分を取得できませんでした。');
+        throw new Error(result.stderr.trim() || t('diff.error'));
     }
     return { documents: JSON.parse(result.stdout).documents, warnings: result.stderr.trim() };
 }
@@ -96,7 +97,7 @@ async function activate(context) {
             problem = error.message;
         }
         if (!problem || executable !== settings().get('executable', 'esync')) return;
-        const open = '設定を開く';
+        const open = t('settings.open');
         if (await vscode.window.showWarningMessage(problem, open) === open) {
             await vscode.commands.executeCommand('workbench.action.openSettings', 'esync.executable');
         }
@@ -105,19 +106,19 @@ async function activate(context) {
     async function preview(uri, row, token) {
         const file = uri || vscode.window.activeTextEditor?.document.uri;
         if (file?.scheme !== 'file' || !projects.length) {
-            throw new Error('.elab-sync.yaml のあるフォルダーを開き、同期対象の Markdown を選んでください。');
+            throw new Error(t('project.markdown'));
         }
         const owner = vscode.workspace.getWorkspaceFolder(file);
         const projectUri = row ? row.folder.uri : owner?.uri;
         let folder = projects.find(p => p.uri.toString() === projectUri?.toString());
-        if (row && !folder) throw new Error('同期設定が変わりました。一覧を更新してください。');
+        if (row && !folder) throw new Error(t('project.changed'));
         if (!folder) {
             // docs_dir はワークスペース外のディレクトリも指定できる。
             if (projects.length === 1) folder = projects[0];
             else {
                 const choice = await vscode.window.showQuickPick(
                     projects.map(p => ({ label: p.name, description: p.uri.fsPath, folder: p })),
-                    { placeHolder: 'この文書の同期設定があるフォルダーを選択' }, token,
+                    { placeHolder: t('project.select') }, token,
                 );
                 if (!choice || token?.isCancellationRequested) return;
                 folder = choice.folder;
@@ -125,9 +126,9 @@ async function activate(context) {
         }
         const doc = await vscode.workspace.openTextDocument(file);
         if (doc.isDirty) {
-            const save = '保存して差分を確認';
-            if (await vscode.window.showInformationMessage('差分の確認には文書の保存が必要です。', save) !== save) return;
-            if (!await doc.save()) throw new Error('文書を保存できませんでした。');
+            const save = t('diff.save');
+            if (await vscode.window.showInformationMessage(t('diff.savePrompt'), save) !== save) return;
+            if (!await doc.save()) throw new Error(t('doc.saveError'));
         }
         const hash = await fingerprint(file);
         const config = vscode.Uri.joinPath(folder.uri, configName);
@@ -136,23 +137,23 @@ async function activate(context) {
         const warnings = diffResult.warnings;
         const documents = row ? diffResult.documents.filter(doc =>
             doc.target === row.doc.target && doc.entity === row.doc.entity) : diffResult.documents;
-        if (row && !documents.length) throw new Error('送信先が変わりました。一覧を更新してください。');
+        if (row && !documents.length) throw new Error(t('target.changed'));
         let selected = documents[0];
         if (documents.length > 1) {
             /** @type {(vscode.QuickPickItem & { doc: any })[]} */
             const items = documents.map(doc => ({
-                label: targetLabel(doc), description: doc.server + ' / ' + doc.entity, doc,
+                label: targetLabel(doc), description: doc.server + ' / ' + entityLabel(doc.entity), doc,
             }));
             const choice = await vscode.window.showQuickPick(items,
-                { placeHolder: '差分を確認する送信先を選択' }, token);
+                { placeHolder: t('target.review') }, token);
             if (!choice || token?.isCancellationRequested) return;
             selected = choice.doc;
         }
-        if (!selected) throw new Error('同期対象の文書がありません。');
+        if (!selected) throw new Error(t('doc.empty'));
         if (selected.error) throw new Error(selected.error);
-        if (diffResult.documents.length > 1 && !selected.selector) throw new Error('送信先を区別できるよう設定でターゲットに一意の title を付けてください。');
+        if (diffResult.documents.length > 1 && !selected.selector) throw new Error(t('target.ambiguous'));
         if (!selected.preview_token || selected.local_body == null) {
-            throw new Error('esync CLI を 1.5.0 以降に更新してください。');
+            throw new Error(t('cli.update'));
         }
         const options = selected.selector ? ['--target=' + selected.selector] : [];
         if (token?.isCancellationRequested) return;
@@ -166,7 +167,7 @@ async function activate(context) {
         const reviewOnly = ['取得待ち', '競合', '競合マーカーあり'].includes(selected.state);
         const incoming = selected.state === '取得待ち' && selected.remote_body != null;
         const previewUri = vscode.Uri.from({ scheme: reviewOnly ? reviewScheme : previewScheme, path: file.path, query: id });
-        const baseLabel = incoming ? '前回の同期' : selected.base_label || '前回の同期';
+        const baseLabel = baseLabelFor(incoming ? undefined : selected.base_label);
         const baseText = (incoming ? selected.remote_base_body : selected.base_body) ?? '';
         const text = incoming ? selected.remote_body : selected.local_body;
         const left = snapshot('base', baseText);
@@ -176,10 +177,9 @@ async function activate(context) {
             warnings, text, baseLabel, reviewOnly, snapshots: [left, remote?.left, remote?.right].filter(Boolean), remote };
         previews.set(entry.uri, entry);
         for (const uri of entry.snapshots) owners.set(uri.toString(), entry.uri);
-        const destination = selected.entity_id == null ? '新規作成' : '#' + selected.entity_id;
-        const rightLabel = incoming ? 'eLabFTW の現在の本文' : reviewOnly ? '保存した Markdown' : '送信する内容';
-        const title = path.basename(file.fsPath) + ': ' + baseLabel + ' ↔ ' + rightLabel + '（'
-            + targetLabel(selected) + ' ' + destination + '）';
+        const destination = selected.entity_id == null ? t('diff.new') : '#' + selected.entity_id;
+        const rightLabel = incoming ? t('diff.remote') : reviewOnly ? t('diff.saved') : t('diff.outgoing');
+        const title = t('diff.title', path.basename(file.fsPath), baseLabel, rightLabel, targetLabel(selected), destination);
         try {
             await vscode.commands.executeCommand('vscode.diff', left, previewUri, title, { preview: true });
         } catch (error) {
@@ -188,13 +188,12 @@ async function activate(context) {
         }
         if (baseText === text) {
             if (!reviewOnly && selected.asset_changes?.length) {
-                vscode.window.showInformationMessage('本文の変更はありません。画像・添付ファイル '
-                    + selected.asset_changes.length + ' 件の内訳を esync サイドバーで確認できます。');
+                vscode.window.showInformationMessage(t('diff.assetCount', selected.asset_changes.length));
                 return;
             }
             vscode.window.showInformationMessage(!reviewOnly && selected.local_changed
-                ? '本文の変更はありません。画像・添付ファイルまたは設定の変更が push で送信されます。'
-                : '本文の変更はありません。');
+                ? t('diff.otherChanges')
+                : t('diff.unchanged'));
         }
     }
 
@@ -205,8 +204,8 @@ async function activate(context) {
         if (matches.length > 1) {
             const choice = await vscode.window.showQuickPick(matches.map(m => ({
                 label: m.doc.target, match: m,
-                description: m.folder.name + ' / ' + m.doc.entity + ' — ' + m.doc.state + (m.stale ? '（前回取得）' : ''),
-            })), { placeHolder: '差分を確認する送信先を選択' }, token);
+                description: m.folder.name + ' / ' + entityLabel(m.doc.entity) + ' — ' + stateLabel(m.doc.state) + (m.stale ? t('status.stale') : ''),
+            })), { placeHolder: t('target.review') }, token);
             if (!choice || token?.isCancellationRequested) return;
             match = choice.match;
         }
@@ -233,22 +232,22 @@ async function activate(context) {
     async function documentTarget(arg) {
         if (arg?.doc && arg.folder) {
             const folder = projects.find(p => p.uri.toString() === arg.folder.uri.toString());
-            if (!folder) throw new Error('同期設定が変わりました。一覧を更新してください。');
+            if (!folder) throw new Error(t('project.changed'));
             return { folder, file: arg.resourceUri, doc: arg.doc };
         }
         const file = arg instanceof vscode.Uri ? arg : vscode.window.activeTextEditor?.document.uri;
-        if (file?.scheme !== 'file') throw new Error('同期対象の Markdown を開いてください。');
+        if (file?.scheme !== 'file') throw new Error(t('doc.openPrompt'));
         const { matches, waiting } = await status.documentsFor(file, undefined, loadDiff);
         if (!matches.length) {
-            throw new Error(waiting ? '同期状態を取得中です。少し待ってからやり直してください。' : 'この文書は同期対象に含まれていません。');
+            throw new Error(waiting ? t('status.wait') : t('doc.outside'));
         }
         let match = matches[0];
         if (matches.length > 1) {
             const choice = await vscode.window.showQuickPick(matches.map(m => ({
                 label: m.doc.selector || m.doc.target, match: m,
-                description: m.folder.name + ' / ' + m.doc.entity + (m.doc.entity_id == null ? '' : ' #' + m.doc.entity_id)
-                    + ' — ' + m.doc.state,
-            })), { placeHolder: '操作する送信先を選択' });
+                description: m.folder.name + ' / ' + entityLabel(m.doc.entity) + (m.doc.entity_id == null ? '' : ' #' + m.doc.entity_id)
+                    + ' — ' + stateLabel(m.doc.state),
+            })), { placeHolder: t('target.choose') });
             if (!choice) return;
             match = choice.match;
         }
@@ -259,9 +258,9 @@ async function activate(context) {
     async function ensureSaved(file) {
         const doc = await vscode.workspace.openTextDocument(file);
         if (!doc.isDirty) return true;
-        const save = '保存して続ける';
-        if (await vscode.window.showInformationMessage('この操作の前に文書の保存が必要です。', save) !== save) return false;
-        if (!await doc.save()) throw new Error('文書を保存できませんでした。');
+        const save = t('doc.save');
+        if (await vscode.window.showInformationMessage(t('doc.savePrompt'), save) !== save) return false;
+        if (!await doc.save()) throw new Error(t('doc.saveError'));
         return true;
     }
 
@@ -269,7 +268,7 @@ async function activate(context) {
         const result = await run(folder, ['pull', '--json', ...options, '--', file.fsPath], runOptions);
         // 終了コード 1 は競合マーカーや文書ごとの失敗（JSON に入る）。2 は引数や文書の指定の誤り。
         if (result.code === 2 || !result.stdout.trim()) {
-            throw new Error(result.stderr.trim() || 'pull の結果を取得できませんでした。');
+            throw new Error(result.stderr.trim() || t('pull.error'));
         }
         const data = JSON.parse(result.stdout);
         const failed = data.documents.find(doc => doc.error);
@@ -290,37 +289,35 @@ async function activate(context) {
         const scope = doc.selector || doc.target;
         const diff = await loadDiff(folder, file, scope ? ['--target=' + scope] : []);
         const matches = diff.documents.filter(d => d.target === doc.target && d.entity === doc.entity);
-        if (!matches.length) throw new Error('送信先が変わりました。一覧を更新してください。');
+        if (!matches.length) throw new Error(t('target.changed'));
         if (diff.documents.length > 1 && matches.some(d => !d.selector)) {
-            throw new Error('送信先を区別できるよう、設定でターゲットに一意の title を付けてください。');
+            throw new Error(t('target.ambiguous'));
         }
         let current = matches[0];
         if (matches.length > 1) {
             // 同じ表示名のターゲットが複数ある。記事 ID と selector を示して1つ選んでもらう。
             /** @type {(vscode.QuickPickItem & { doc: any })[]} */
             const items = matches.map(d => ({
-                label: d.selector, description: d.server + ' / ' + d.entity + (d.entity_id == null ? '' : ' #' + d.entity_id), doc: d,
+                label: d.selector, description: d.server + ' / ' + entityLabel(d.entity) + (d.entity_id == null ? '' : ' #' + d.entity_id), doc: d,
             }));
-            const choice = await vscode.window.showQuickPick(items, { placeHolder: '操作する送信先を選択' });
+            const choice = await vscode.window.showQuickPick(items, { placeHolder: t('target.choose') });
             if (!choice) return;
             current = choice.doc;
         }
         if (current.error) throw new Error(current.error);
-        if (current.entity_id == null) throw new Error(name + ' はまだ eLabFTW の記事と紐付いていません。');
+        if (current.entity_id == null) throw new Error(t('doc.unlinked', name));
         // 確認した記事（接続先・種別・ID）を CLI に渡し、書き込む直前に紐付けが変わっていないかを照合させる。
         const options = [...(current.selector ? ['--target=' + current.selector] : []), '--expect-id=' + current.entity_id,
             '--expect-server=' + current.server, '--expect-entity=' + current.entity];
         // 確認ダイアログに出す記事の表記。別サーバーに同じ番号の記事があっても見分けられるようにする。
-        const article = '#' + current.entity_id + '（' + current.server + ' の' + (current.entity === 'experiments' ? '実験ノート' : 'リソース') + '）';
+        const article = t('entry.reference', current.entity_id, current.server, entityLabel(current.entity));
         if (current.renamed_from) {
             // 改名した文書は旧名で紐付いている。紐付けを先に移すと、記事 ID の照合と pull の取り込み先が改名後のファイルになる。
-            if (!await dialogs.confirm(name + ' は ' + current.renamed_from + ' から改名されています。続ける前に、記事 '
-                    + article + ' との紐付けを ' + name + ' に移します（esync mv）。この後の確認で取り消しても、'
-                    + '紐付けは ' + name + ' に移ったままです。', '紐付けを移して続ける')) return;
+            if (!await dialogs.confirm(t('doc.move', name, current.renamed_from, article), t('doc.moveButton'))) return;
             const from = path.join(path.dirname(file.fsPath), current.renamed_from);
             const moved = await run(folder, ['mv', ...options, '--', from, file.fsPath], { timeout: 0 });
             if (moved.stdout.trim()) output.appendLine(moved.stdout.trimEnd());
-            if (moved.code !== 0) throw new Error('紐付けを移せませんでした。出力「esync」を確認してください。');
+            if (moved.code !== 0) throw new Error(t('doc.moveError'));
             refresh();
         }
         return { folder, file, name, options, entityId: current.entity_id, article };
@@ -333,11 +330,10 @@ async function activate(context) {
         const planned = await pullJson(folder, ['--dry-run', ...options], file);
         const incoming = planned.documents.find(d => d.result === 'would_pull' && d.entity_id === entityId);
         if (!incoming) {
-            vscode.window.showInformationMessage(name + ' — 取り込む eLabFTW の変更はありません。');
+            vscode.window.showInformationMessage(t('pull.noChanges', name));
             return;
         }
-        if (!await dialogs.confirm(name + ' に eLabFTW の記事 ' + article + ' の変更を取り込みます。ローカルでも編集している場合はマージし、'
-                + '両方で変えた箇所は競合マーカーで示します。', '取り込む')) return;
+        if (!await dialogs.confirm(t('pull.confirm', name, article), t('pull.confirmButton'))) return;
         await finishPull(folder, file, await pullJson(folder, options, file, { timeout: 0 }));
     }
 
@@ -349,17 +345,15 @@ async function activate(context) {
         // pull はファイル名を eLabFTW のタイトルに合わせる。改名した文書は元の名前に戻ることがある。
         if (pulled.fsPath !== file.fsPath) {
             await vscode.window.showTextDocument(pulled);
-            vscode.window.showInformationMessage(name + ' は、eLabFTW の記事のタイトルに合わせて ' + path.basename(pulled.fsPath)
-                + ' になりました。改名し直して push すると、記事のタイトルも変わります。');
+            vscode.window.showInformationMessage(t('pull.rename', name, path.basename(pulled.fsPath)));
         }
         if (doc?.conflict) {
             await vscode.window.showTextDocument(pulled);
-            vscode.window.showWarningMessage(name + ' — 両方で変えた箇所を競合マーカーで示しました。'
-                + 'エディタの「現在の変更を採用」などで解消して保存し、差分を確認してから push してください。');
+            vscode.window.showWarningMessage(t('pull.markers', name));
         } else if (doc?.result === 'pulled') {
-            vscode.window.showInformationMessage(name + ' — eLabFTW の変更を取り込みました。');
+            vscode.window.showInformationMessage(t('pull.done', name));
         } else {
-            vscode.window.showInformationMessage(name + ' — 取り込む eLabFTW の変更はありません。');
+            vscode.window.showInformationMessage(t('pull.noChanges', name));
         }
     }
 
@@ -367,17 +361,16 @@ async function activate(context) {
         const target = await prepareWrite(arg);
         if (!target) return;
         const { folder, file, name, options, article } = target;
-        if (!await dialogs.confirm('eLabFTW の記事 ' + article + ' を ' + name + ' の内容で上書きします。'
-                + 'eLabFTW 側の変更は記事から失われます（上書き前の本文はバックアップに退避され、esync restore で取り出せます）。',
-        'ローカルの内容で上書き')) return;
+        if (!await dialogs.confirm(t('force.local', article, name),
+        t('force.localButton'))) return;
         try {
             const result = await run(folder, ['push', '--force', ...options, '--', file.fsPath], { timeout: 0 });
             if (result.stdout.trim()) output.appendLine(result.stdout.trimEnd());
             if (result.code !== 0) {
                 output.show(true);
-                throw new Error('push --force に失敗しました。出力「esync」で結果を確認してください。');
+                throw new Error(t('force.error'));
             }
-            vscode.window.showInformationMessage(name + ' — ローカルの内容で eLabFTW を上書きしました。');
+            vscode.window.showInformationMessage(t('force.done', name));
         } finally {
             refresh();
         }
@@ -387,8 +380,7 @@ async function activate(context) {
         const target = await prepareWrite(arg);
         if (!target) return;
         const { folder, file, name, options, article } = target;
-        if (!await dialogs.confirm(name + ' を eLabFTW の記事 ' + article + ' の内容で上書きします。ローカルの変更はファイルから失われます'
-                + '（上書き前のファイルはバックアップに退避され、esync restore で戻せます）。', 'eLabFTW の内容で上書き')) return;
+        if (!await dialogs.confirm(t('force.remote', name, article), t('force.remoteButton'))) return;
         await finishPull(folder, file, await pullJson(folder, ['--force', ...options], file, { timeout: 0 }));
     }
 
@@ -403,31 +395,31 @@ async function activate(context) {
 
     async function showRemoteChanges(uri) {
         const entry = previews.get(uri);
-        if (!entry?.remote) throw new Error('差分を開き直してください。');
+        if (!entry?.remote) throw new Error(t('diff.reopen'));
         // プレビュー用のタブで開くと差分タブと置き換わり、確認中の内容が破棄されるので、別のタブで開く。
         await vscode.commands.executeCommand('vscode.diff', entry.remote.left, entry.remote.right,
-            path.basename(entry.file.fsPath) + ': 前回の同期 ↔ eLabFTW の現在の本文', { preview: false });
+            t('diff.remoteTitle', path.basename(entry.file.fsPath)), { preview: false });
     }
 
     async function push(uri) {
         const key = (uri || vscode.window.activeTextEditor?.document.uri)?.toString();
         const entry = previews.get(key) || previews.get(owners.get(key));
-        if (!entry) throw new Error('送信する文書の差分を開き直してください。');
-        if (entry.submitted) throw new Error('この差分での送信は完了しました。次の変更は差分を開き直して確認してください。');
-        if (entry.reviewOnly) throw new Error('eLabFTW の変更を取り込むか、競合を解消してから送信してください。');
+        if (!entry) throw new Error(t('push.reopen'));
+        if (entry.submitted) throw new Error(t('push.submitted'));
+        if (entry.reviewOnly) throw new Error(t('push.blocked'));
         const { folder, file, hash, config, configHash, options, selected } = entry;
         const project = folder.uri.toString();
-        if (pushing.has(project)) throw new Error('このプロジェクトで push を実行中です。');
+        if (pushing.has(project)) throw new Error(t('push.busy'));
         pushing.add(project);
         try {
             const doc = await vscode.workspace.openTextDocument(file);
             if (doc.isDirty || await fingerprint(file) !== hash) {
-                throw new Error('差分を開いた後に文書が変更されました。文書を保存して差分を開き直してください。');
+                throw new Error(t('push.modified'));
             }
             const current = await loadDiff(folder, file, options);
             if (current.documents.length !== 1 || JSON.stringify(current.documents[0]) !== JSON.stringify(selected)
                     || await fingerprint(config) !== configHash || doc.isDirty || await fingerprint(file) !== hash) {
-                throw new Error('同期対象の内容、設定または eLabFTW の状態が変わりました。差分を開き直してください。');
+                throw new Error(t('push.changed'));
             }
             // 送信を途中で止めると記事が中途半端に更新されるので、push は時間で打ち切らない。
             const result = await run(folder, ['push', '--expect-preview', selected.preview_token, ...options, '--', file.fsPath],
@@ -436,10 +428,10 @@ async function activate(context) {
             if (result.stdout.trim()) output.appendLine(result.stdout.trimEnd());
             if (result.code !== 0) {
                 output.show(true);
-                throw new Error('eLabFTW への送信に失敗しました。出力「esync」で結果を確認してください。');
+                throw new Error(t('push.error'));
             }
             entry.submitted = true;
-            vscode.window.showInformationMessage(path.basename(file.fsPath) + ' — ' + (result.stdout.trim().split('\n').pop() || 'push 完了'));
+            vscode.window.showInformationMessage(path.basename(file.fsPath) + ' — ' + (result.stdout.trim().split('\n').pop() || t('push.done')));
         } finally {
             pushing.delete(project);
             refresh();
@@ -475,7 +467,7 @@ async function activate(context) {
         statusBar.text = view.text;
         statusBar.tooltip = view.tooltip;
         // 表示した送信先の差分を開く。ファイルが属するフォルダーではなく、同期設定のあるプロジェクトを使う。
-        statusBar.command = { command: 'esync.previewFromStatusBar', title: '差分を確認',
+        statusBar.command = { command: 'esync.previewFromStatusBar', title: t('status.review'),
             arguments: [{ file: doc.uri, matches: found.matches }] };
         statusBar.show();
     }
@@ -516,24 +508,24 @@ async function activate(context) {
         vscode.workspace.onDidChangeWorkspaceFolders(discover),
         watcher.onDidCreate(discover), watcher.onDidDelete(discover), watcher.onDidChange(discover),
         vscode.commands.registerCommand('esync.refresh', refresh),
-        command('esync.previewFromPanel', 'esync 差分を取得中', (row, token) => preview(row.resourceUri, row, token), true),
-        command('esync.preview', 'esync 差分を取得中', (uri, token) => preview(uri, undefined, token), true),
-        command('esync.push', 'esync 送信中', push),
-        command('esync.showRemoteChanges', 'esync 差分を表示中', showRemoteChanges),
-        command('esync.previewFromStatusBar', 'esync 差分を取得中', previewMatches, true),
-        command('esync.pull', 'esync 取り込み中', pull),
-        command('esync.adoptLocal', 'esync 上書き中', adoptLocal),
-        command('esync.adoptRemote', 'esync 上書き中', adoptRemote),
-        command('esync.batchSync', '文書をまとめて同期中', async () =>
+        command('esync.previewFromPanel', t('progress.diff'), (row, token) => preview(row.resourceUri, row, token), true),
+        command('esync.preview', t('progress.diff'), (uri, token) => preview(uri, undefined, token), true),
+        command('esync.push', t('progress.push'), push),
+        command('esync.showRemoteChanges', t('progress.remote'), showRemoteChanges),
+        command('esync.previewFromStatusBar', t('progress.diff'), previewMatches, true),
+        command('esync.pull', t('progress.pull'), pull),
+        command('esync.adoptLocal', t('progress.force'), adoptLocal),
+        command('esync.adoptRemote', t('progress.force'), adoptRemote),
+        command('esync.batchSync', t('progress.batch'), async () =>
             batchSync(await articles.project(), run, loadDiff, dialogs.confirm, refresh, output)),
-        command('esync.searchArticles', '記事を検索中', articles.search),
-        command('esync.openArticleBeside', '記事を横に開く', row => openBeside(row.doc)),
-        command('esync.openArticle', '記事を開く', row => vscode.env.openExternal(articleUri(row.doc))),
-        command('esync.editArticle', '記事を更新', row => articles.edit(row)),
-        command('esync.removeArticleEntry', '記事を更新', row => articles.edit(row, true)),
-        command('esync.newDocument', '新規文書を作成', articles.newDocument),
-        command('esync.log', '同期ログを表示', articles.log),
-        command('esync.showBackups', 'esync バックアップを確認中', showBackups),
+        command('esync.searchArticles', t('progress.search'), articles.search),
+        command('esync.openArticleBeside', t('search.beside'), row => openBeside(row.doc)),
+        command('esync.openArticle', t('progress.open'), row => vscode.env.openExternal(articleUri(row.doc))),
+        command('esync.editArticle', t('progress.edit'), row => articles.edit(row)),
+        command('esync.removeArticleEntry', t('progress.edit'), row => articles.edit(row, true)),
+        command('esync.newDocument', t('progress.create'), articles.newDocument),
+        command('esync.log', t('command.log'), articles.log),
+        command('esync.showBackups', t('progress.backup'), showBackups),
         statusBar,
         vscode.window.registerFileDecorationProvider(decorations),
         events.event(() => decorations.changed.fire(undefined)),

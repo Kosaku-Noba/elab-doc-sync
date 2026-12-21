@@ -1,12 +1,25 @@
 # elab-doc-sync
 
-[English guide](README.en.md) | 日本語
+[English README](README.en.md) · [English documentation](docs/en/01_README.md) | 日本語
 
 Markdown ドキュメントを eLabFTW に同期する CLI ツール。`esync` エイリアスでも使えます。
 
 ## これは何？
 
 ローカルの Markdown ファイルを eLabFTW のリソースや実験ノートとして管理するツールです。普段使い慣れたエディタで書いて、コマンド一発で eLabFTW に反映できます。eLabFTW 側で編集された内容の取り込み（両側の変更のマージを含む）、画像・添付ファイル・文書間リンクの変換、タグ・カテゴリ・リンクの設定にも対応しています。
+
+## 表示言語
+
+CLI と MCP サーバーは英語と日本語に対応します。CLI ではサブコマンドの前に `--lang en`、`--lang ja` または `--lang auto` を付けます。省略時は環境変数 `ESYNC_LANG`、次にシステムの言語設定を使います。自動判定では日本語環境を日本語、その他を英語にします。
+
+```sh
+esync --lang en --help
+esync --lang ja status --help
+```
+
+`esync` と `esync --lang en` は、どちらもサブコマンドを省略すると push を実行します。ヘルプを見るときは `--help` を付けてください。
+
+VS Code 拡張はエディターの表示言語に合わせて、呼び出す CLI の言語も設定します。MCP クライアントではサーバーの引数に `--lang en` などを追加できます。言語を切り替えても、本文・ファイル名・タグやエントリーの紐付けは変わりません。既存ツールとの互換性のため、JSON の同期状態や競合マーカーの一部には従来の日本語表記を使い続けます。
 
 ## 最近の主な変更
 

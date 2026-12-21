@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
+from .i18n import tr
+
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 logger = logging.getLogger(__name__)
 
@@ -75,31 +77,33 @@ def _text_response_problem(content_type, content, real_name, expected_hash=None,
     """
     matched = _listed_hash_matches(content, expected_hash)
     if matched is not None:
-        return None if matched else "一覧のハッシュと応答の本文が一致しませんでした。"
+        return None if matched else tr("一覧のハッシュと応答の本文が一致しませんでした。", "The response body does not match the listed hash.")
     if expected_size is not None and len(content) != expected_size:
-        return "一覧のサイズと応答の本文のバイト数が一致しませんでした。"
+        return tr("一覧のサイズと応答の本文のバイト数が一致しませんでした。", "The response body size differs from the listed size.")
     if not real_name:
-        return "添付の名前が分からないため、テキスト系の応答は受け取れません。"
+        return tr("添付の名前が分からないため、テキスト系の応答は受け取れません。", "Cannot accept a text response without an attachment name.")
     suffix = Path(real_name).suffix.lower()
     ct = content_type.lower()
     if "application/json" in ct:
         if suffix != ".json":
-            return "JSON の応答ですが、添付の名前が .json ではありません。"
+            return tr("JSON の応答ですが、添付の名前が .json ではありません。",
+                      "The response is JSON but the attachment name does not end in .json.")
         try:
             data = json.loads(content)
         except (ValueError, UnicodeDecodeError):
             return None
         # 添付のメタデータ応答（format=binary が効かなかった場合）は受け取らない
         if isinstance(data, dict) and {"real_name", "long_name"} <= data.keys():
-            return "応答がアップロードのメタデータの形をしています。"
+            return tr("応答がアップロードのメタデータの形をしています。", "The response appears to contain upload metadata.")
         return None
     if "text/html" in ct:
         if suffix in (".html", ".htm"):
             return None
-        return "HTML の応答ですが、添付の名前が .html ではありません。"
+        return tr("HTML の応答ですが、添付の名前が .html ではありません。",
+                  "The response is HTML but the attachment name does not end in .html or .htm.")
     # text/plain: 画像・バイナリ形式の名前でなければ、テキストの添付として受け取る
     if suffix in _BINARY_LOOKING_SUFFIXES:
-        return "text/plain の応答ですが、添付の名前が画像・バイナリ形式です。"
+        return tr("text/plain の応答ですが、添付の名前が画像・バイナリ形式です。", "Received text/plain for an image or binary attachment.")
     return None
 
 
@@ -137,7 +141,8 @@ class ELabFTWClient:
                 verify=self.verify_ssl, timeout=kwargs.pop("timeout", 30), **kwargs,
             )
         except requests.exceptions.InvalidHeader:
-            raise ValueError("HTTP ヘッダーの形式が不正です。API キーの改行などを確認してください") from None
+            raise ValueError(tr("HTTP ヘッダーの形式が不正です。API キーの改行などを確認してください",
+                                "Invalid HTTP header. Check for line breaks in the API key.")) from None
         resp.raise_for_status()
         return resp
 
@@ -149,7 +154,7 @@ class ELabFTWClient:
             # same missing-entity signal used by sync/pull for actual HTTP 404.
             missing = requests.Response()
             missing.status_code = 404
-            raise requests.HTTPError(f"削除済み記事: {path}", response=missing)
+            raise requests.HTTPError(tr("削除済み記事: {0}", "Deleted entry: {0}").format(path), response=missing)
         return data
 
     def _parse_id(self, resp: requests.Response) -> int:
@@ -261,8 +266,11 @@ class ELabFTWClient:
         previous_ids = {u["id"] for u in self.list_uploads(entity_type, entity_id)}
         payload = Path(filepath).read_bytes()
         digest = hashlib.sha256(payload).hexdigest()
-        unknown = (f"{entity_type} #{entity_id} の添付 {filename!r} の送信結果を確認できません。"
-                   "自動再送を停止しました。esync diff と eLabFTW の添付一覧で ID・名前・内容を確認してください")
+        unknown = tr(
+            "{0} #{1} の添付 {2!r} の送信結果を確認できません。自動再送を停止しました。esync diff と eLabFTW の添付一覧で ID・名前・内容を確認してください",
+            "Could not confirm the upload of {2!r} to {0} #{1}. Automatic retries have stopped. Check the "
+            "ID, name and contents using esync diff and the eLabFTW attachment list.",
+        ).format(entity_type, entity_id, filename)
         response = None
         receipt = None
         try:
@@ -295,7 +303,7 @@ class ELabFTWClient:
                     if remote_digest == digest:
                         matches.append(candidate)
                 if len(matches) != 1:
-                    raise ValueError("一致する新規添付を一意に特定できません")
+                    raise ValueError(tr("一致する新規添付を一意に特定できません", "Could not uniquely identify a matching new attachment."))
                 upload = matches[0]
             else:
                 location = response.headers.get("location", "").rstrip("/").split("/")[-1]
@@ -392,8 +400,12 @@ class ELabFTWClient:
                                              expected_size)
             if problem:
                 raise RuntimeError(
-                    f"添付のバイナリ取得に失敗しました（upload #{upload_id}: Content-Type={ct}）。"
-                    f"{problem}eLabFTW が format=binary に対応していない可能性があります"
+                    tr(
+                        "添付のバイナリ取得に失敗しました（upload #{0}: Content-Type={1}）。{2}eLabFTW が format=binary "
+                        "に対応していない可能性があります",
+                        "Could not download the binary attachment (upload #{0}, Content-Type={1}). {2} "
+                        "This eLabFTW instance may not support format=binary.",
+                    ).format(upload_id, ct, problem)
                 )
         return resp.content
 
@@ -446,10 +458,14 @@ class ELabFTWClient:
         for cat in self.list_categories(entity_type):
             if cat.get("title") == category:
                 return cat["id"]
-        raise ValueError(f"カテゴリ「{category}」が見つかりません（API から読めないカテゴリの可能性があります）。"
-                         f"同じカテゴリの文書から「esync category show --id <確認元の文書ID> --entity {entity_type}」で"
-                         f"カテゴリ ID を確認し、数字で指定してください"
-                         f"（設定ファイル: category: 64 / CLI: esync category set 64 --id <変更対象の文書ID> --entity {entity_type}）")
+        raise ValueError(tr(
+            "カテゴリ「{0}」が見つかりません（API から読めないカテゴリの可能性があります）。同じカテゴリの文書から「esync category show --id <確認元の文書ID> "
+            "--entity {1}」でカテゴリ ID を確認し、数字で指定してください（設定ファイル: category: 64 / CLI: esync category set 64 "
+            "--id <変更対象の文書ID> --entity {1}）",
+            "Category “{0}” was not found. The API may not have access to it. Run esync category show "
+            "--id <SOURCE_ID> --entity {1} on an entry in that category and use its numeric category ID "
+            "(configuration: category: 64 / CLI: esync category set 64 --id <TARGET_ID> --entity {1}).",
+        ).format(category, entity_type))
 
     def resolve_category_name(self, entity_type: str, category_id: int) -> str | None:
         """カテゴリ ID を名前に解決する。見つからなければ None。"""

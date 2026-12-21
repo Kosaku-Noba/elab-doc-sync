@@ -27,7 +27,8 @@ from .config import read_config as load_config, BODY_FORMAT_INIT, _read_yaml_tex
 from .merge import merge_text
 from .sync import EachDocsSyncer, ConflictError, _shell_quote, _download_images, _compute_file_hash, _is_image, _normalize_remote_image_urls, _download_attachments, _localize_attachment_links, _linked_article_upload_ids, _rewrite_elab_links_to_local, REMOTE_FIELD_LABELS, _remote_markdown, _MD_OPTS
 from .search import entity_url
-from .sync import resolve_title
+from .sync import remote_field_label, resolve_title
+from .i18n import state_label, tr, use_language
 from . import sync_log
 from .result import CommandResult, cli_echo, progress, error_text, redact_url_credentials, returns_partial_result
 from . import update_check
@@ -46,7 +47,7 @@ def _normalize_entity(value: str) -> str:
 
 def _entity_label(entity_type: str) -> str:
     """API の entity 種別をユーザー向け表示名に変換する。"""
-    return "実験ノート" if entity_type == "experiments" else "リソース"
+    return tr("実験ノート", "experiment") if entity_type == "experiments" else tr("リソース", "resource")
 
 
 def _matches_target(target, selector):
@@ -68,10 +69,12 @@ def _direct_connection(config, selector):
     targets = [t for t in config.targets if _matches_target(t, selector)] if selector else []
     if selector and not targets:
         # 送信先を取り違えないよう、指定ミスを default 接続で代用しない
-        raise ValueError(f"-t {selector} に一致するターゲットがありません")
+        raise ValueError(tr("-t {selector} に一致するターゲットがありません", "No target matches -t {selector}").format(selector=selector))
     connections = {get_client_for_target(config, t) for t in targets}
     if len(connections) > 1:
-        raise ValueError(f"-t {selector} に一致するターゲットの接続先が複数あります。ターゲットを一意に指定してください")
+        raise ValueError(tr("-t {selector} に一致するターゲットの接続先が複数あります。ターゲットを一意に指定してください",
+                            "Targets matching -t {selector} use multiple connections. Select a unique target.").format(
+                            selector=selector))
     if connections:
         return connections.pop()
     return (config.url, config.api_key, config.verify_ssl)
@@ -125,7 +128,8 @@ def _relink_local_documents(syncers, only=None):
         for syncer, name, path, relinked in changes:
             atomic_write(path, relinked + "\n")
             syncer._refresh_local_hash(name, relinked)
-            progress(f"  [{path.stem}] 文書間リンクをローカルのパスに更新")
+            progress(tr("  [{stem}] 文書間リンクをローカルのパスに更新",
+                        "  [{stem}] Converted links between entries to local paths").format(stem=path.stem))
 
 
 def _score_target_match(target, remote_tags: list[str], remote_category: str | None, remote_title: str) -> float:
@@ -205,20 +209,21 @@ def _resolve_pull_target_interactive(config, entity_type: str, remote_title: str
     if not matched:
         return None
 
-    print(f"  [{remote_title}] ⚠ 振り分け先が不明:")
+    print(tr("  [{remote_title}] ⚠ 振り分け先が不明:",
+             "  [{remote_title}] ⚠ Choose a destination:").format(remote_title=remote_title))
     for i, t in enumerate(matched, 1):
         print(f"    {i}. {t.docs_dir}")
-    print(f"    {len(matched) + 1}. 新規ディレクトリを作成")
+    print(tr("    {number}. 新規ディレクトリを作成", "    {number}. Create a new directory").format(number=len(matched) + 1))
 
     try:
-        choice = input("  選択: ").strip()
+        choice = input(tr("  選択: ", "  Selection: ")).strip()
         idx = int(choice) - 1
         if 0 <= idx < len(matched):
             return matched[idx]
         elif idx == len(matched):
             return None  # 新規作成シグナル
         else:
-            print("  無効な番号です。スキップします。")
+            print(tr("  無効な番号です。スキップします。", "  Invalid selection. Skipping."))
             return "SKIP"
     except (ValueError, EOFError):
         return "SKIP"
@@ -271,12 +276,13 @@ def _article_scope(config, args, eid=None, *, connection_only=False):
     targets = [t for t in config.targets if _matches_target(t, args.target)]
     eid = getattr(args, "id", None) if eid is None else eid
     if not args.target or len(targets) != 1 or not isinstance(eid, int) or eid <= 0:
-        raise ValueError("記事の照合には一意な --target と正の --id が必要です")
+        raise ValueError(tr("記事の照合には一意な --target と正の --id が必要です",
+                            "To verify the entry, specify a unique --target and a positive --id."))
     target = targets[0]
     entity = _normalize_entity(getattr(args, "entity", None) or target.entity)
     url, _, _ = get_client_for_target(config, target)
     if (not connection_only and entity != target.entity) or entity_url(url, entity, eid) != expected:
-        raise ValueError("送信先が変わりました。一覧を更新してください。")
+        raise ValueError(tr("送信先が変わりました。一覧を更新してください。", "The destination has changed. Refresh the list."))
 
 
 def _print_command_result(operation, args):
@@ -294,7 +300,8 @@ def _expectations(args):
     if getattr(args, "expect_id", None) is not None:
         return True
     if getattr(args, "expect_server", None) is not None or getattr(args, "expect_entity", None) is not None:
-        raise ValueError("--expect-server・--expect-entity は --expect-id と一緒に指定してください")
+        raise ValueError(tr("--expect-server・--expect-entity は --expect-id と一緒に指定してください",
+                            "Use --expect-server and --expect-entity with --expect-id."))
     return False
 
 
@@ -303,30 +310,35 @@ def _article_mismatch(config, target, eid, args):
     expected_id = getattr(args, "expect_id", None)
     if expected_id is None:
         return None
-    now = "未追跡" if eid is None else f"#{eid}"
+    now = tr("未追跡", "untracked") if eid is None else f"#{eid}"
     if eid != expected_id:
-        return f"紐付けが確認時と異なります（確認時 #{expected_id}、現在 {now}）。差分を開き直してください"
+        return tr("紐付けが確認時と異なります（確認時 #{expected_id}、現在 {now}）。差分を開き直してください",
+                  "The linked entry has changed (reviewed #{expected_id}, now {now}). Reopen the diff.").format(
+                  expected_id=expected_id, now=now)
     server = getattr(args, "expect_server", None)
     current = public_url(get_client_for_target(config, target)[0]).rstrip("/")
     if server is not None and server.rstrip("/") != current:
         # 指定値には認証情報が含まれうるので表示しない。
-        return f"接続先が確認時と異なります（現在 {current}）。差分を開き直してください"
+        return tr("接続先が確認時と異なります（現在 {current}）。差分を開き直してください",
+                  "The server has changed (now {current}). Reopen the diff.").format(current=current)
     entity = getattr(args, "expect_entity", None)
     if entity is not None and _normalize_entity(entity) != target.entity:
-        return f"記事の種別が確認時と異なります（確認時 {entity}、現在 {target.entity}）。差分を開き直してください"
+        return tr("記事の種別が確認時と異なります（確認時 {entity}、現在 {current_entity}）。差分を開き直してください",
+                  "The entry type has changed (reviewed {entity}, now {current_entity}). Reopen the diff.").format(
+                  entity=entity, current_entity=target.entity)
     return None
 
 
 def _expected_id_error(config, pairs, selected, args):
     """指定した1文書が、確認した記事（接続先・種別・ID）に紐付いたままかを書き込み前に照合する。問題があれば理由を返す。"""
     if not selected or sum(map(len, selected.values())) != 1:
-        return ("--expect-id は、選択結果が1つのターゲットの1文書になるように指定してください"
-                "（同じファイルが複数のターゲットに一致する場合は --target で絞る）")
+        return (tr("--expect-id は、選択結果が1つのターゲットの1文書になるように指定してください（同じファイルが複数のターゲットに一致する場合は --target で絞る）",
+                   "Use --expect-id with a single document in one target. If the file matches multiple targets, specify --target."))
     [(index, names)] = selected.items()
     [name] = names
     target, syncer = pairs[index]
     problem = _article_mismatch(config, target, syncer._load_mapping(migrate=False).get(name), args)
-    return f"{name} の{problem}" if problem else None
+    return tr("{name} の{problem}", "{name}: {problem}").format(name=name, problem=problem) if problem else None
 
 
 @project_command
@@ -345,20 +357,21 @@ def run_push(args, echo=None) -> CommandResult:
         try:
             selected = _select_documents(pairs, files, _compile_regexes(regex_expressions))
         except ValueError as e:
-            return res.fail(f"エラー: {e}", 2)
+            return res.fail(tr("エラー: {e}", "Error: {e}").format(e=e), 2)
     try:
         expecting = _expectations(args)
     except ValueError as e:
-        return res.fail(f"エラー: {e}", 2)
+        return res.fail(tr("エラー: {e}", "Error: {e}").format(e=e), 2)
     if expecting:
         problem = _expected_id_error(config, pairs, selected, args)
         if problem:
-            return res.fail(f"エラー: {problem}", 2)
+            return res.fail(tr("エラー: {problem}", "Error: {problem}").format(problem=problem), 2)
     prune_previews = {}
     expected_preview = getattr(args, "expect_preview", None)
     if expected_preview is not None and (not selected or sum(map(len, selected.values())) != 1
                                          or args.dry_run or args.force or args.prune_attachments):
-        return res.fail("--expect-preview は 1 つのターゲットの 1 文書に対する通常の push で指定してください", 2)
+        return res.fail(tr("--expect-preview は 1 つのターゲットの 1 文書に対する通常の push で指定してください",
+                           "Use --expect-preview with a regular push of a single document in one target."), 2)
     if not args.dry_run and getattr(args, "prune_attachments", False):
         # Freeze every selected target before the first write can change cross-target links.
         for index, (target, syncer) in enumerate(pairs):
@@ -368,7 +381,9 @@ def run_push(args, echo=None) -> CommandResult:
                     prune_previews[index] = syncer.dry_run(only=only, prune_attachments=True)
                 except Exception as exc:
                     reason = error_text(exc, get_client_for_target(config, target)[1])
-                    return res.fail(f"[{target.docs_dir}] 添付削除の事前確認に失敗: {reason}", 1)
+                    return res.fail(tr("[{docs_dir}] 添付削除の事前確認に失敗: {reason}",
+                                       "[{docs_dir}] Could not preview attachment removal: {reason}").format(
+                                       docs_dir=target.docs_dir, reason=reason), 1)
     for index, (target, syncer) in enumerate(pairs):
         only = None if selected is None else selected.get(index)
         if selected is not None and not only:
@@ -377,27 +392,38 @@ def run_push(args, echo=None) -> CommandResult:
         summary = {"target": target.title or target.docs_dir, "entity": target.entity}
         res.data["targets"].append(summary)
         if args.dry_run:
-            entity_label = "実験ノート" if target.entity == "experiments" else "リソース"
+            entity_label = _entity_label(target.entity)
             results = syncer.dry_run(only=only, prune_attachments=getattr(args, "prune_attachments", False))
             summary["documents"] = results
             if not results:
-                res.say(f"  [each: {target.docs_dir}] ドキュメントなし")
+                res.say(tr("  [each: {docs_dir}] ドキュメントなし",
+                           "  [each: {docs_dir}] No documents").format(docs_dir=target.docs_dir))
                 continue
             for r in results:
                 if "error" in r:
                     failed += 1
-                    res.warn(f"  [{r['filename']}] #{r['entity_id']} プレビューに失敗: {r['error']}")
+                    res.warn(tr("  [{filename}] #{entity_id} プレビューに失敗: {error}",
+                                "  [{filename}] #{entity_id} Preview failed: {error}").format(
+                                filename=r['filename'], entity_id=r['entity_id'], error=r['error']))
                     continue
-                status = "変更あり" if r["changed"] else "変更なし（スキップ）"
-                dest = f"{entity_label} #{r['entity_id']}" if r["entity_id"] else f"新しい{entity_label}"
-                video_str = f"  動画: {r['videos']}件" if r.get("videos") else ""
-                flink_str = f"  リンクファイル: {r['file_links']}件" if r.get("file_links") else ""
+                status = tr("変更あり", "Changed") if r["changed"] else tr("変更なし（スキップ）", "Unchanged (skipped)")
+                if r["entity_id"]:
+                    dest = f"{entity_label} #{r['entity_id']}"
+                else:
+                    dest = tr("新しい{entity}", "New {entity}").format(entity=entity_label)
+                video_str = tr("  動画: {videos}件", "  Videos: {videos}").format(videos=r['videos']) if r.get("videos") else ""
+                flink_str = tr("  リンクファイル: {file_links}件",
+                               "  Linked files: {file_links}").format(file_links=r['file_links']) if r.get("file_links") else ""
                 if getattr(args, "prune_attachments", False):
-                    status = "添付の整理を含む送信予定"
+                    status = tr("添付の整理を含む送信予定", "Would push and prune attachments")
                 res.say(f"  [{r['title']}] {status}")
                 for attachment in r.get("prune_candidates", []):
-                    res.say(f"    添付削除候補: #{attachment['id']} {attachment['name']}")
-                res.say(f"    画像: {r['images']}件{video_str}{flink_str}  → {dest}")
+                    res.say(tr("    添付削除候補: #{id} {name}",
+                               "    Attachment to remove: #{id} {name}").format(
+                               id=attachment['id'], name=attachment['name']))
+                res.say(tr("    画像: {images}件{video_str}{flink_str}  → {dest}",
+                           "    Images: {images}{video_str}{flink_str}  → {dest}").format(
+                           images=r['images'], video_str=video_str, flink_str=flink_str, dest=dest))
             continue
 
         try:
@@ -411,10 +437,10 @@ def run_push(args, echo=None) -> CommandResult:
             summary["error"] = reason
             failed += 1
             if isinstance(exc, ConflictError):
-                res.warn(f"  ⚠ 競合検出: {reason}")
+                res.warn(tr("  ⚠ 競合検出: {reason}", "  ⚠ Conflict detected: {reason}").format(reason=reason))
             else:
                 label = target.title or f"each: {target.docs_dir}"
-                res.warn(f"  [{label}] エラー: {reason}")
+                res.warn(tr("  [{label}] エラー: {reason}", "  [{label}] Error: {reason}").format(label=label, reason=reason))
         summary.update(updated=count, failed=syncer.failures, skipped=syncer.skipped)
         updated += count
         failed += syncer.failures
@@ -423,7 +449,9 @@ def run_push(args, echo=None) -> CommandResult:
             break
 
     if not args.dry_run:
-        res.say(f"\n完了: {updated} 件更新、{skipped} 件スキップ、{failed} 件失敗")
+        res.say(tr("\n完了: {updated} 件更新、{skipped} 件スキップ、{failed} 件失敗",
+                   "\nDone: {updated} updated, {skipped} skipped, {failed} failed").format(
+                   updated=updated, skipped=skipped, failed=failed))
     res.data.update(updated=updated, skipped=skipped, failed=failed)
     res.exit_code = int(bool(failed))
     return res
@@ -461,12 +489,16 @@ def run_status(args, echo=None) -> CommandResult:
             if path is not None and path.is_relative_to(config_path.parent):
                 path = path.relative_to(config_path.parent)
             doc["path"] = path.as_posix() if path is not None else None
-            res.say(f"  [{name}] {state}（#{mapping.get(name, '未作成')}）")
+            reference = f"#{mapping[name]}" if name in mapping else tr("#未作成", "not created")
+            res.say(tr("  [{name}] {state}（{ref}）", "  [{name}] {state} ({ref})").format(
+                name=name, state=state_label(state), ref=reference))
             if state in ("競合", "取得待ち") and result.get("data") is not None and hasattr(syncer, "remote_changes"):
                 changes = syncer.remote_changes(name, result["data"], result.get("uploads", []))
                 if changes:
                     doc["remote_changes"] = [REMOTE_FIELD_LABELS[k] for k in changes]
-                    res.say(f"    eLabFTW 側の変更: {', '.join(doc['remote_changes'])}（詳細は esync diff）")
+                    fields = ", ".join(remote_field_label(k) for k in changes)
+                    res.say(tr("    eLabFTW 側の変更: {fields}（詳細は esync diff）",
+                               "    Remote changes: {fields} (see esync diff for details)").format(fields=fields))
             if result.get("error") and state != "リモート削除":
                 doc["error"] = str(result["error"])
                 res.say(f"    {result['error']}")
@@ -476,7 +508,8 @@ def run_status(args, echo=None) -> CommandResult:
             res.data["documents"].append(doc)
             failed |= state in ("競合", "確認失敗", "リモート削除", "作成結果不明", "同期未完了", "競合マーカーあり")
     if (config_path.parent / RECOVERY).exists():
-        res.say("  未完了のローカル変更があります。backup list と restore で復旧してください")
+        res.say(tr("  未完了のローカル変更があります。backup list と restore で復旧してください",
+                   "  Local changes are incomplete. Use esync backup list and esync restore to recover them."))
         res.data["recovery_pending"] = True
         failed = True
     res.exit_code = int(failed)
@@ -508,7 +541,9 @@ def _ensure_target_in_config(config_path: Path, entity: str, config: "Config"):
     atomic_write(config_path, yaml.dump(raw, default_flow_style=False, allow_unicode=True))
 
     label = _entity_label(entity)
-    print(f"  ℹ {label}用ターゲットを .elab-sync.yaml に追加しました（docs_dir: {docs_dir}）")
+    print(tr("  ℹ {label}用ターゲットを .elab-sync.yaml に追加しました（docs_dir: {docs_dir}）",
+             "  ℹ Added a target for this entry type ({label}) to .elab-sync.yaml (docs_dir: {docs_dir})").format(
+             label=label, docs_dir=docs_dir))
 
     # config を再読み込み
     return load_config(config_path)
@@ -560,9 +595,10 @@ def _sync_remote_metadata_to_yaml(client, config, config_path, target, entity_ty
             return
         for k, v in updates.items():
             if k == "tags":
-                print(f"    YAML 更新: tags → {v}")
+                print(tr("    YAML 更新: tags → {v}", "    Updated YAML: tags → {v}").format(v=v))
             elif k == "category":
-                print(f"    YAML 更新: category → {v or '(なし)'}")
+                print(tr("    YAML 更新: category → {category}", "    Updated YAML: category → {category}").format(
+                    category=v or tr("(なし)", "(none)")))
 
 
 @project_command
@@ -571,34 +607,37 @@ def run_pull(args, echo=None, choose_target=None) -> CommandResult:
     """Fetch remote changes without replacing unsynchronized local edits."""
     res = CommandResult(data={"dry_run": getattr(args, "dry_run", False), "documents": []}, echo=echo)
     if args.id and not getattr(args, "entity", None):
-        return res.fail("エラー: --id 指定時は --entity も指定してください", 2)
+        return res.fail(tr("エラー: --id 指定時は --entity も指定してください", "Error: --id requires --entity."), 2)
     files, regex_expressions = getattr(args, "files", None) or [], getattr(args, "regex", None)
     if (files or regex_expressions) and (args.id or getattr(args, "dir", None)):
-        return res.fail("エラー: 文書の指定は --id・--dir と併用できません", 2)
+        return res.fail(tr("エラー: 文書の指定は --id・--dir と併用できません",
+                           "Error: Document selectors cannot be combined with --id or --dir."), 2)
     try:
         expecting = _expectations(args)
     except ValueError as e:
-        return res.fail(f"エラー: {e}", 2)
+        return res.fail(tr("エラー: {e}", "Error: {e}").format(e=e), 2)
     if expecting and not (files or regex_expressions):
-        return res.fail("エラー: --expect-id は文書を1つ指定して使ってください", 2)
+        return res.fail(tr("エラー: --expect-id は文書を1つ指定して使ってください", "Error: Specify one document when using --expect-id."), 2)
     config_path = Path(args.config).resolve()
     root = config_path.parent
     config = load_config(config_path)
     article_url = getattr(args, "expect_article_url", None)
     expected_path = getattr(args, "expect_path", None)
     if expected_path and not (article_url or getattr(args, "incoming_only", False)):
-        return res.fail("--expect-path は記事 URL の照合または --incoming-only と併用してください", 2)
+        return res.fail(tr("--expect-path は記事 URL の照合または --incoming-only と併用してください",
+                           "Use --expect-path with entry URL verification or --incoming-only."), 2)
     if article_url is not None:
         if len(args.id or []) != 1 or args.force or getattr(args, "dir", None):
-            return res.fail("記事 URL の照合には、取得する記事を1件指定してください", 2)
+            return res.fail(tr("記事 URL の照合には、取得する記事を1件指定してください", "Select one entry to pull when verifying its URL."), 2)
         _article_scope(config, args, args.id[0], connection_only=True)
     incoming_only = getattr(args, "incoming_only", False)
     if incoming_only and (not expecting or args.force or len(files) != 1 or regex_expressions):
-        return res.fail("--incoming-only は --expect-id と文書1件を指定して使います", 2)
+        return res.fail(tr("--incoming-only は --expect-id と文書1件を指定して使います",
+                           "Use --incoming-only with --expect-id and a single document."), 2)
     dry_run = getattr(args, "dry_run", False)
     targets = [t for t in config.targets if _matches_target(t, args.target)]
     if not targets:
-        raise ValueError(f"ターゲットが見つかりません: {args.target}")
+        raise ValueError(tr("ターゲットが見つかりません: {target}", "Target not found: {target}").format(target=args.target))
     export = Path(args.dir) if getattr(args, "dir", None) else None
     pulled = skipped = failed = 0
     conflict_files = []
@@ -609,7 +648,7 @@ def run_pull(args, echo=None, choose_target=None) -> CommandResult:
         source_target = None
         if args.target and not candidates:
             if not article_url:
-                raise ValueError("指定したターゲットの種別が --entity と一致しません")
+                raise ValueError(tr("指定したターゲットの種別が --entity と一致しません", "The target type does not match --entity."))
             source_target = targets[0]
             connection = get_client_for_target(config, source_target)
             candidates = [t for t in config.targets if t.entity == entity and get_client_for_target(config, t) == connection]
@@ -618,7 +657,8 @@ def run_pull(args, echo=None, choose_target=None) -> CommandResult:
         for eid in args.id:
             tracked = [t for t in candidates if eid in EachDocsSyncer(None, t, root)._load_mapping(migrate=False).values()]
             if len(tracked) > 1:
-                raise ValueError(f"#{eid} が複数接続先で追跡されています。--target を指定してください")
+                raise ValueError(tr("#{eid} が複数接続先で追跡されています。--target を指定してください",
+                                    "Multiple connections track #{eid}. Specify --target.").format(eid=eid))
             target = tracked[0] if tracked else None
             if article_url and target:
                 syncer = EachDocsSyncer(_make_client_for_target(config, target), target, root)
@@ -628,14 +668,15 @@ def run_pull(args, echo=None, choose_target=None) -> CommandResult:
                     syncer.checked_state(name)
                     existing_path = _project_relative(local, root)
                     if expected_path and expected_path != existing_path:
-                        raise ValueError("記事の保存先が変わりました。検索し直してください")
+                        raise ValueError(tr("記事の保存先が変わりました。検索し直してください", "The entry destination has changed. Search again."))
                     res.data["documents"].append({"entity": entity, "entity_id": eid, "result": "existing",
                                                   "path": existing_path})
                     skipped += 1
                     continue
             source = target or (candidates[0] if len(candidates) == 1 else source_target)
             if source is None and len({get_client_for_target(config, t) for t in candidates}) > 1:
-                raise ValueError("複数の接続先があります。--target を指定してください")
+                raise ValueError(tr("複数の接続先があります。--target を指定してください",
+                                    "Multiple connections are available. Specify --target."))
             connection = (get_client_for_target(config, source or candidates[0]) if source or candidates else
                           (config.url, config.api_key, config.verify_ssl))
             directory_target = _pull_destination(config, root, export, entity, connection) if export else None
@@ -655,7 +696,8 @@ def run_pull(args, echo=None, choose_target=None) -> CommandResult:
                             if getattr(args, "auto", False):
                                 target = max(candidates, key=lambda t: _score_target_match(t, tags, data.get("category_title") or data.get("category"), data.get("title", "")))
                             elif dry_run or choose_target is None:
-                                res.say(f"  #{eid}: 保存先の選択が必要です（--target または --auto）")
+                                res.say(tr("  #{eid}: 保存先の選択が必要です（--target または --auto）",
+                                           "  #{eid}: Choose a destination with --target or --auto.").format(eid=eid))
                                 res.data["documents"].append({"entity_id": eid, "entity": entity, "result": "needs_target"})
                                 skipped += 1
                                 continue
@@ -676,7 +718,8 @@ def run_pull(args, echo=None, choose_target=None) -> CommandResult:
                         id_file = f".elab-sync-ids/{folder.rstrip('/')}/default.id"
                         if any((root / t.id_file).parent.resolve() == (root / id_file).parent.resolve()
                                for t in config.targets):
-                            raise ValueError("新しい保存先の追跡情報が既存ターゲットと重複します")
+                            raise ValueError(tr("新しい保存先の追跡情報が既存ターゲットと重複します",
+                                                "The new destination would share tracking data with an existing target."))
                         origin = source or (candidates[0] if candidates else None)
                         target = TargetConfig(title="", docs_dir=folder, id_file=id_file, entity=entity,
                                               tags=tags, category=category,
@@ -685,22 +728,26 @@ def run_pull(args, echo=None, choose_target=None) -> CommandResult:
                         if expected_path:
                             title = data.get("title") or f"untitled_{eid}"
                             if _project_relative(safe_path(root / folder, title + ".md"), root) != expected_path:
-                                raise ValueError("保存先が変わりました。取り込み予定を確認し直してください")
+                                raise ValueError(tr("保存先が変わりました。取り込み予定を確認し直してください",
+                                                    "The destination has changed. Review the pull preview again."))
                         if not dry_run:
                             append_target_to_yaml(config_path, asdict(target))
                         config.targets.append(target)
                         candidates.append(target)
-                        res.say(f"  新規ターゲット{'予定' if dry_run else '追加'}: {folder}")
+                        message = tr("  新規ターゲット予定: {folder}", "  Would add a new target: {folder}") if dry_run else tr(
+                            "  新規ターゲット追加: {folder}", "  Added a new target: {folder}")
+                        res.say(message.format(folder=folder))
                 # Never reuse data fetched with another target's credentials.
                 destination = get_client_for_target(config, target)
                 if connection != destination:
-                    raise ValueError("保存先の接続先が取得元と異なります")
+                    raise ValueError(tr("保存先の接続先が取得元と異なります", "The destination and the source use different connections."))
                 jobs.append((client, target, eid, data))
             except Exception as exc:
                 reason = error_text(exc, connection[1])
                 res.data["documents"].append({"entity": entity, "server": public_url(connection[0]), "entity_id": eid,
                                               "error": reason})
-                res.warn(f"  #{eid} の取得に失敗: {reason}")
+                res.warn(tr("  #{eid} の取得に失敗: {reason}",
+                            "  Failed to fetch #{eid}: {reason}").format(eid=eid, reason=reason))
                 failed += 1
     else:
         if export:
@@ -713,11 +760,11 @@ def run_pull(args, echo=None, choose_target=None) -> CommandResult:
             try:
                 selected = _select_documents(pairs, files, _compile_regexes(regex_expressions))
             except ValueError as e:
-                return res.fail(f"エラー: {e}", 2)
+                return res.fail(tr("エラー: {e}", "Error: {e}").format(e=e), 2)
             if expecting:
                 problem = _expected_id_error(config, pairs, selected, args)
                 if problem:
-                    return res.fail(f"エラー: {problem}", 2)
+                    return res.fail(tr("エラー: {problem}", "Error: {problem}").format(problem=problem), 2)
         for index, target in enumerate(targets):
             only = None if selected is None else selected.get(index, set())
             if only is not None and not only:
@@ -730,7 +777,9 @@ def run_pull(args, echo=None, choose_target=None) -> CommandResult:
                 res.data["documents"].append({"target": target.docs_dir, "entity": target.entity,
                                               "path": _project_relative(syncer.file_path(name), root),
                                               "result": "untracked"})
-                res.say(f"  {name}: 追跡していない文書のため取得しません（改名した場合は esync mv で紐付けを移してください）")
+                res.say(tr("  {name}: 追跡していない文書のため取得しません（改名した場合は esync mv で紐付けを移してください）",
+                           "  {name}: Skipping untracked document. If you renamed it, use esync mv to move the existing link.").format(
+                           name=name))
             for name, eid in mapping.items():
                 if only is not None and name not in only:
                     continue
@@ -742,7 +791,8 @@ def run_pull(args, echo=None, choose_target=None) -> CommandResult:
                     reason = error_text(exc, get_client_for_target(config, target)[1])
                     res.data["documents"].append({"entity": target.entity, "server": public_url(client.base_url),
                                                   "target": target.docs_dir, "entity_id": eid, "error": reason})
-                    res.warn(f"  #{eid} の取得に失敗: {reason}")
+                    res.warn(tr("  #{eid} の取得に失敗: {reason}",
+                                "  Failed to fetch #{eid}: {reason}").format(eid=eid, reason=reason))
                     failed += 1
     outputs = _PullOutputs()
     outputs.protect_tracked_attachments(config, root)
@@ -767,7 +817,7 @@ def run_pull(args, echo=None, choose_target=None) -> CommandResult:
         except Exception as exc:
             reason = error_text(exc, get_client_for_target(config, target)[1])
             doc["error"] = reason
-            res.warn(f"  #{eid} の取得に失敗: {reason}")
+            res.warn(tr("  #{eid} の取得に失敗: {reason}", "  Failed to fetch #{eid}: {reason}").format(eid=eid, reason=reason))
             failed += 1
             if (root / RECOVERY).exists():
                 break
@@ -776,9 +826,14 @@ def run_pull(args, echo=None, choose_target=None) -> CommandResult:
         if files or regex_expressions or article_url:
             only = {(target.docs_dir, target.id_file, name) for target, name in pulled_docs}
         _relink_local_documents(_link_syncers(config, root), only)
-    res.say(f"\n{'確認' if dry_run else '完了'}: {pulled} 件取得{'予定' if dry_run else ''}、{skipped} 件スキップ、{failed} 件失敗")
+    summary = (tr("\n確認: {pulled} 件取得予定、{skipped} 件スキップ、{failed} 件失敗",
+                  "\nPreview: {pulled} to pull, {skipped} skipped, {failed} failed") if dry_run else
+               tr("\n完了: {pulled} 件取得、{skipped} 件スキップ、{failed} 件失敗",
+                  "\nDone: {pulled} pulled, {skipped} skipped, {failed} failed"))
+    res.say(summary.format(pulled=pulled, skipped=skipped, failed=failed))
     if conflict_files:
-        res.say(f"競合マーカーが残っている文書: {len(conflict_files)} 件")
+        res.say(tr("競合マーカーが残っている文書: {count} 件",
+                   "Documents with unresolved conflict markers: {count}").format(count=len(conflict_files)))
         for path in conflict_files:
             res.say(f"  {path}")
     res.data.update(pulled=pulled, skipped=skipped, failed=failed, conflict_files=[str(p) for p in conflict_files])
@@ -819,10 +874,12 @@ def _pull_destination(config, root, directory, entity, connection):
         if not dest.is_relative_to(docs_dir):
             continue
         if target.entity != entity or get_client_for_target(config, target) != connection:
-            raise ValueError("保存先ターゲットの種別または接続先が取得元と異なります")
+            raise ValueError(tr("保存先ターゲットの種別または接続先が取得元と異なります",
+                                "The destination target uses a different entry type or connection from the source."))
         if dest == docs_dir:
             if match is not None and Path(target.id_file).parent != Path(match.id_file).parent:
-                raise ValueError("保存先の追跡情報を一意に選べません")
+                raise ValueError(tr("保存先の追跡情報を一意に選べません",
+                                    "Cannot uniquely identify the tracking data for this destination."))
             match = target
     return match
 
@@ -872,7 +929,8 @@ def _create_target_from_remote(config, config_path, project_root, entity_type,
         new_target["category"] = str(remote_category)
 
     append_target_to_yaml(config_path, new_target)
-    print(f"  ℹ 新規ターゲットを追加: docs_dir={new_docs_dir}")
+    print(tr("  ℹ 新規ターゲットを追加: docs_dir={new_docs_dir}",
+             "  ℹ Added a new target: docs_dir={new_docs_dir}").format(new_docs_dir=new_docs_dir))
 
     # reload して新しいターゲットを返す
     new_config = load_config(config_path)
@@ -933,11 +991,11 @@ class _PullOutputs:
                     owner = (owner_server, state.get("entity") or target.entity, eid)
                     uploads = state["remote"]["uploads"]
                     if not isinstance(uploads, list):
-                        raise ValueError("添付一覧を確認できません")
+                        raise ValueError(tr("添付一覧を確認できません", "Could not verify the attachment list."))
                     for upload in uploads:
                         real_name = upload["real_name"]
                         if not isinstance(real_name, str) or not real_name:
-                            raise ValueError("添付名を確認できません")
+                            raise ValueError(tr("添付名を確認できません", "Could not verify the attachment name."))
                         if real_name and not _is_image(real_name):
                             key = self.key(directory / Path(real_name).name)
                             self.owners.setdefault(key, set()).add(owner)
@@ -981,10 +1039,14 @@ def _pull_entity_to_target(client, config, config_path, target, project_root,
                 key = (owner.docs_dir.resolve(), owner.target.pattern, path.name)
                 previous = outputs.names.get(key, article.names.setdefault(key, path))
                 if previous != path:
-                    raise ConflictError(f"{path} と {previous} の追跡名が重複しています")
+                    raise ConflictError(tr("{path} と {previous} の追跡名が重複しています",
+                                           "{path} and {previous} have the same tracking name.").format(
+                                           path=path, previous=previous))
                 for local in owner._document_files():
                     if local.is_file() and local.name == path.name and local != path and local not in outputs.released:
-                        raise ConflictError(f"{path} は既存ファイル {local} と同名です")
+                        raise ConflictError(tr("{path} は既存ファイル {local} と同名です",
+                                               "{path} has the same name as an existing file: {local}").format(
+                                               path=path, local=local))
             for name, tracked_id in owner._load_mapping(migrate=False).items():
                 if normalize("NFC", name).casefold() != normalize("NFC", path.name).casefold():
                     continue
@@ -996,10 +1058,13 @@ def _pull_entity_to_target(client, config, config_path, target, project_root,
                     tracked.exists() and path.exists() and tracked.samefile(path))
                 if same_path:
                     if asset or tracked_id != eid:
-                        raise ConflictError(f"{path} は追跡済みの別文書です")
+                        raise ConflictError(tr("{path} は追跡済みの別文書です",
+                                               "{path} is already tracked as a different document.").format(path=path))
                 elif name == path.name and _matches_relative_glob(
                         path.relative_to(owner.docs_dir.resolve()), owner.target.pattern):
-                    raise ConflictError(f"{path} は既存の追跡名 {name} と重複します")
+                    raise ConflictError(tr("{path} は既存の追跡名 {name} と重複します",
+                                           "{path} conflicts with the existing tracking name {name}.").format(
+                                           path=path, name=name))
 
     result = _pull_each_entity(client, syncer, target, project_root, docs_dir, mapping,
                              {v: k for k, v in mapping.items()}, eid, data, entity_type,
@@ -1015,7 +1080,8 @@ def _pull_each_entity(client, syncer, target, project_root, docs_dir,
                       report=None, incoming_only=False, expected_path=None):
     title = data.get("title") or f"untitled_{eid}"
     if any(c in title for c in '/\\\x00<>:"|?*') or title in (".", ".."):
-        raise ValueError(f"ファイル名にできないタイトルです: {title!r}")
+        raise ValueError(tr("ファイル名にできないタイトルです: {title!r}",
+                            "The entry title cannot be used as a filename: {title!r}").format(title=title))
     filename = f"{title}.md"
     old_name = reverse_mapping.get(eid) if not is_temp_export else None
     old_path = syncer.file_path(old_name) if old_name else None
@@ -1023,7 +1089,7 @@ def _pull_each_entity(client, syncer, target, project_root, docs_dir,
     parent = old_path.parent if old_path else docs_dir
     filepath = safe_path(parent, filename)
     if expected_path and _project_relative(filepath, project_root) != expected_path:
-        raise ValueError("保存先が変わりました。取り込み予定を確認し直してください")
+        raise ValueError(tr("保存先が変わりました。取り込み予定を確認し直してください", "The destination has changed. Review the pull preview again."))
     if report is not None:
         # 本文の保存先（タイトルの変更による改名後の名前）。dry-run でも同じ規則で決まる。
         report["path"] = filepath
@@ -1042,9 +1108,11 @@ def _pull_each_entity(client, syncer, target, project_root, docs_dir,
             destinations[path] = upload
         safe_path(project_root, path.relative_to(project_root).as_posix())
         if any(p.exists() and not p.is_dir() for p in path.parents):
-            raise ConflictError(f"保存先の親がディレクトリではありません: {path}")
+            raise ConflictError(tr("保存先の親がディレクトリではありません: {path}",
+                                   "The parent of the destination is not a directory: {path}").format(path=path))
         if path.exists() and not path.is_file():
-            raise ConflictError(f"保存先が通常ファイルではありません: {path}")
+            raise ConflictError(tr("保存先が通常ファイルではありません: {path}",
+                                   "The destination is not a regular file: {path}").format(path=path))
         key = outputs.key(path)
         server = server_id(client.base_url)
         source = (server, entity_type, eid, asset, upload_id)
@@ -1052,30 +1120,40 @@ def _pull_each_entity(client, syncer, target, project_root, docs_dir,
         owners = outputs.owners.get(key, set())
         directory = outputs.key(path.parent)
         if directory in outputs.unknown_directories or (directory in outputs.missing_records and path.exists()):
-            raise ConflictError(f"添付の同期記録を読み取れず、保存先の所有者を確認できません: {path}")
+            raise ConflictError(tr("添付の同期記録を読み取れず、保存先の所有者を確認できません: {path}",
+                                   "Cannot verify who owns this destination because the attachment tracking data is unreadable: {path}").format(
+                                   path=path))
         if directory in outputs.missing_records:
             exclusive_paths.add(path)
         if not dry_run and path in outputs.released and path.exists():
-            raise ConflictError(f"解放した保存先に別のファイルが作成されています: {path}")
+            raise ConflictError(tr("解放した保存先に別のファイルが作成されています: {path}",
+                                   "Another file was created at the vacated destination: {path}").format(path=path))
         if asset and article.upload_ids.setdefault(key, upload_id) != upload_id:
-            raise ConflictError(f"異なる添付 ID の保存先が重複しています: {path}")
+            raise ConflictError(tr("異なる添付 ID の保存先が重複しています: {path}",
+                                   "Different attachment IDs map to the same destination: {path}").format(path=path))
         if owners - {owner}:
             digest = (upload or {}).get("sha256") or (upload or {}).get("hash")
             if owner not in owners or not digest or not path.is_file() or _compute_file_hash(path) != digest:
-                raise ConflictError(f"{path} は別記事の追跡済み添付です")
+                raise ConflictError(tr("{path} は別記事の追跡済み添付です",
+                                       "{path} is tracked as an attachment of another entry.").format(path=path))
             # push が複数記事に添付した既知の同一データは、ダウンロードでも再利用する。
             source = ("shared", digest)
         parents = [outputs.key(p) for p in path.parents]
         if asset and path.parent.is_dir():
             for sibling in path.parent.iterdir():
                 if sibling.name != path.name and outputs.key(sibling) == key:
-                    raise ConflictError(f"添付名の大文字・小文字が既存ファイルと衝突しています: {path}")
+                    raise ConflictError(tr("添付名の大文字・小文字が既存ファイルと衝突しています: {path}",
+                                           "This attachment name differs from an existing filename only in case: {path}").format(
+                                           path=path))
         for plan in (outputs, article):
             spelling = plan.spellings.get(key)
             if spelling and (asset or spelling[1]) and spelling[0] != path.as_posix():
-                raise ConflictError(f"添付の保存先が大文字・小文字だけ異なります: {path}")
+                raise ConflictError(tr("添付の保存先が大文字・小文字だけ異なります: {path}",
+                                       "Attachment destinations differ only in case: {path}").format(path=path))
             if plan.files.get(path, source) != source or key in plan.directories or any(p in plan.spellings for p in parents):
-                raise ConflictError(f"取得するファイルの保存先が重複しています: {path}")
+                raise ConflictError(tr("取得するファイルの保存先が重複しています: {path}",
+                                       "Multiple files would be downloaded to the same destination: {path}").format(
+                                       path=path))
         article.files[path] = source
         article.spellings[key] = (path.as_posix(), asset)
         article.directories.update(parents)
@@ -1083,7 +1161,9 @@ def _pull_each_entity(client, syncer, target, project_root, docs_dir,
             for document in (filepath, old_path):
                 if document and (path == document or
                                  (path.exists() and document.exists() and path.samefile(document))):
-                    raise ConflictError(f"画像・添付の保存先が本文と重複しています: {path}")
+                    raise ConflictError(tr("画像・添付の保存先が本文と重複しています: {path}",
+                                           "An image or attachment would overwrite the document: {path}").format(
+                                           path=path))
         if check_path:
             check_path(path, asset=asset)
 
@@ -1091,9 +1171,12 @@ def _pull_each_entity(client, syncer, target, project_root, docs_dir,
     if old_path and old_path != filepath:
         validate_output(old_path)
     if filename in mapping and mapping[filename] != eid and not is_temp_export and filepath not in outputs.released:
-        raise ConflictError(f"{filename} は別のIDに紐付いています")
+        raise ConflictError(tr("{filename} は別のIDに紐付いています",
+                               "{filename} is linked to a different ID.").format(filename=filename))
     if old_path and old_path != filepath and filepath.exists() and filepath not in outputs.released:
-        raise ConflictError(f"リネーム先 {filename} が既に存在するため変更をスキップします")
+        raise ConflictError(tr("リネーム先 {filename} が既に存在するため変更をスキップします",
+                               "Skipping changes because the rename destination already exists: {filename}").format(
+                               filename=filename))
     # 同期前からある本文が、添付取得中に編集されても旧内容で処理しない。
     tracked_path = old_path or filepath
     initial_digest = None
@@ -1112,33 +1195,42 @@ def _pull_each_entity(client, syncer, target, project_root, docs_dir,
                      check_path=validate_output, preview=True)
     merge = False
     if incoming_only and not (old_path and old_path.is_file()):
-        raise ConflictError("取得対象のファイルが変わりました。一覧を更新してください")
+        raise ConflictError(tr("取得対象のファイルが変わりました。一覧を更新してください", "The file selected for pull has changed. Refresh the list."))
     if old_name and old_path.is_file():
         status = syncer.inspect(old_name, eid, data, uploads)
         state = status["state"]
         if incoming_only and state != "取得待ち":
-            raise ConflictError(f"同期状態が「{state}」に変わりました。個別に確認してください")
+            raise ConflictError(tr("同期状態が「{state}」に変わりました。個別に確認してください",
+                                   "The sync status changed to “{state}”. Review this document individually.").format(
+                                   state=state_label(state)))
         if state == "確認失敗":
             raise ConflictError(status.get("error", state))
         if not force:
             if state == "競合マーカーあり":
-                raise ConflictError(f"{old_name}: 競合マーカーが残っています。マーカーを解消してから push してください")
+                raise ConflictError(tr("{old_name}: 競合マーカーが残っています。マーカーを解消してから push してください",
+                                       "{old_name}: Resolve the remaining conflict markers before pushing.").format(
+                                       old_name=old_name))
             if state == "基準情報なし":
-                raise ConflictError(f"{old_name}: {state}。esync diff で確認してください")
+                raise ConflictError(tr("{old_name}: {state}。esync diff で確認してください",
+                                       "{old_name}: {state}. Review the changes with esync diff.").format(
+                                       old_name=old_name, state=state_label(state)))
             # Both sides changed: merge the remote body into the local edits.
             merge = state == "競合" and not is_temp_export
             metadata_pending = merge and syncer._has_meta_changed(
                 old_name, resolve_title(status["body"], old_name, target), target.category, target.tags)
             if state == "送信待ち":
-                progress(f"  [{title}] ローカル編集を保持（送信待ち）")
+                progress(tr("  [{title}] ローカル編集を保持（送信待ち）",
+                            "  [{title}] Kept local edits (pending push)").format(title=title))
                 if report is not None:
                     report["path"] = old_path  # 取得しないので、本文は今の場所に残る
                 return 0
             if state == "最新" and old_path == filepath:
-                progress(f"  [{title}] 最新（スキップ）")
+                progress(tr("  [{title}] 最新（スキップ）", "  [{title}] Up to date (skipped)").format(title=title))
                 return 0
     elif filepath.exists() and filepath not in outputs.released and not force:
-        raise ConflictError(f"{filename}: 既にローカルに存在、基準情報なし。--force の前に差分を確認してください")
+        raise ConflictError(tr("{filename}: 既にローカルに存在、基準情報なし。--force の前に差分を確認してください",
+                               "{filename}: The file exists locally with no sync baseline. Review the diff before using --force.").format(
+                               filename=filename))
     if merge:
         syncer.check_merge_asset_sources(old_name, uploads, destinations)
     previous_paths = syncer.previous_asset_paths(old_name) if merge and destinations else set()
@@ -1173,12 +1265,16 @@ def _pull_each_entity(client, syncer, target, project_root, docs_dir,
                 (dest in previous_paths or upload.get("id") not in linked_ids)):
             keep_paths.add(dest)
             continue
-        raise ConflictError(f"ローカルの添付を上書きできません: {dest}。内容を確認し、必要なら別名で保存してください")
+        raise ConflictError(tr("ローカルの添付を上書きできません: {dest}。内容を確認し、必要なら別名で保存してください",
+                               "Cannot overwrite the local attachment {dest}. Check its contents and save it under a different name if needed.").format(
+                               dest=dest))
     if old_path and old_path != filepath:
         article.released.add(old_path)
     if dry_run:
-        action = "ローカル編集とマージ予定" if merge else "取得予定"
-        progress(f"  [{title}] #{eid} → {filepath}（{action}）")
+        action = tr("ローカル編集とマージ予定", "would merge with local edits") if merge else tr("取得予定", "would pull")
+        progress(tr("  [{title}] #{eid} → {filepath}（{action}）",
+                    "  [{title}] #{eid} → {filepath} ({action})").format(
+                    title=title, eid=eid, filepath=filepath, action=action))
         return 1
     paths = [docs_dir] if is_temp_export else syncer.backup_paths()
     if target.attachments_dir:
@@ -1208,12 +1304,16 @@ def _pull_each_entity(client, syncer, target, project_root, docs_dir,
                 local_md, conflicts = merge_text(syncer.load_base(old_name), held.read_text(encoding="utf-8").strip(),
                                                  body_md, remote_label=f"#{eid}")
             if tracked_path != filepath and tracked_path.exists():
-                raise ConflictError(f"取得中に改名元に本文が保存されました: {tracked_path}")
+                raise ConflictError(tr("取得中に改名元に本文が保存されました: {tracked_path}",
+                                       "A document was saved at the original path during the pull: {tracked_path}").format(
+                                       tracked_path=tracked_path))
             # 元のディレクトリ項目は退避済み。その後のエディタ保存には上書きしない。
             mode = held.stat().st_mode & 0o777 if held is not None else None
             atomic_write(filepath, local_md + "\n", mode=mode, exclusive=True)
             if tracked_path != filepath and tracked_path.exists():
-                raise ConflictError(f"本文の保存中に改名元が再作成されました: {tracked_path}")
+                raise ConflictError(tr("本文の保存中に改名元が再作成されました: {tracked_path}",
+                                       "The original path was recreated while saving the document: {tracked_path}").format(
+                                       tracked_path=tracked_path))
         if not is_temp_export:
             applied_links = syncer.applied_links(old_name or filename)
             if old_name and old_name != filename:
@@ -1237,11 +1337,15 @@ def _pull_each_entity(client, syncer, target, project_root, docs_dir,
         sync_log.record(project_root / sync_log.DEFAULT_LOG_PATH, action="pull", target=title,
                         entity=entity_type, entity_id=eid, files=[filename])
     if conflicts:
-        progress(f"  [{title}] #{eid} → {filepath}（競合 {conflicts} 箇所。マーカーを解消してから push してください）")
+        progress(tr("  [{title}] #{eid} → {filepath}（競合 {conflicts} 箇所。マーカーを解消してから push してください）",
+                    "  [{title}] #{eid} → {filepath} (conflicts: {conflicts}). Resolve markers before pushing.").format(
+                    title=title, eid=eid, filepath=filepath, conflicts=conflicts))
         if conflict_files is not None:
             conflict_files.append(filepath)
     elif merge:
-        progress(f"  [{title}] #{eid} → {filepath}（ローカル編集とマージしました。push で送信してください）")
+        progress(tr("  [{title}] #{eid} → {filepath}（ローカル編集とマージしました。push で送信してください）",
+                    "  [{title}] #{eid} → {filepath} (merged with local edits). Run esync push to send the result.").format(
+                    title=title, eid=eid, filepath=filepath))
     else:
         progress(f"  [{title}] #{eid} → {filepath}")
     return 1
@@ -1251,7 +1355,12 @@ def _show_diff(old_text, new_text, old_label, new_label):
     """unified diff の各行を表示して返す。"""
     diff = list(difflib.unified_diff(old_text.splitlines(), new_text.splitlines(),
                                      fromfile=old_label, tofile=new_label, lineterm=""))
-    for line in diff:
+    # Keep structured diff headers stable, localize only the displayed labels.
+    for index, line in enumerate(diff):
+        if index == 0 and old_label == "前回の同期":
+            line = tr("--- 前回の同期", "--- Last sync")
+        elif index == 1 and old_label != "/dev/null" and new_label == "ローカル":
+            line = tr("+++ ローカル", "+++ Local")
         progress(f"    {line}")
     return diff
 
@@ -1270,15 +1379,15 @@ def _show_document_diff(syncer, target, filename, eid, data, uploads, local_path
     if synced_local is None:
         remote_md = syncer.remote_base(data, uploads, eid, mapping, links, local_path)
         if remote_md != local_md:
-            progress("  ローカルと eLabFTW の本文の差（前回同期時の本文が未記録のため直接比較。"
-                  "eLabFTW による書き換えも差分に出ます）:")
+            progress(tr("  ローカルと eLabFTW の本文の差（前回同期時の本文が未記録のため直接比較。eLabFTW による書き換えも差分に出ます）:",
+                        "  Local vs. eLabFTW body (no saved baseline, so this direct comparison includes changes made by eLabFTW):"))
             doc["direct_diff"] = _show_diff(remote_md, local_md, "eLabFTW", "ローカル")
             shown = bool(doc["direct_diff"])
         base, base_label = remote_md, "eLabFTW"
     else:
         base, base_label = synced_local.strip(), "前回の同期"
         if base != local_md:
-            progress("  ローカルの変更（前回の同期 → 現在のファイル）:")
+            progress(tr("  ローカルの変更（前回の同期 → 現在のファイル）:", "  Local changes (last sync → current file):"))
             doc["local_diff"] = _show_diff(base, local_md, "前回の同期", "ローカル")
             shown = bool(doc["local_diff"])
     if bodies:
@@ -1291,7 +1400,7 @@ def _show_document_diff(syncer, target, filename, eid, data, uploads, local_path
         old_md = new_md = None
     doc["remote_changes"] = lines
     if lines or old_md != new_md:
-        progress("  eLabFTW 側の変更（前回の同期 → 現在の eLabFTW）:")
+        progress(tr("  eLabFTW 側の変更（前回の同期 → 現在の eLabFTW）:", "  Remote changes (last sync → current eLabFTW entry):"))
         for line in lines:
             progress(f"    {line}")
         if old_md != new_md:
@@ -1316,7 +1425,7 @@ def run_diff(args, echo=None) -> CommandResult:
         try:
             selected = _select_documents(pairs, files, _compile_regexes(regex_expressions))
         except ValueError as e:
-            return res.fail(f"エラー: {e}", 2)
+            return res.fail(tr("エラー: {e}", "Error: {e}").format(e=e), 2)
 
     has_diff = failed = False
     for index, (target, syncer) in enumerate(pairs):
@@ -1378,13 +1487,15 @@ def run_diff(args, echo=None) -> CommandResult:
                                        asset_changes=syncer.asset_changes(filename, local_md, observed, []))
             if eid is None:
                 doc["state"] = "未追跡"
-                res.say(f"━━ {label}（未追跡）━━\n  push で eLabFTW に新規作成されます\n")
+                res.say(tr("━━ {label}（未追跡）━━\n  push で eLabFTW に新規作成されます\n",
+                           "━━ {label} (untracked) ━━\n  Pushing will create a new eLabFTW entry.\n").format(label=label))
                 has_diff = True
                 continue
-            res.say(f"━━ {label}（{target.entity} #{eid}）━━")
+            res.say(tr("━━ {label}（{entity} #{eid}）━━",
+                       "━━ {label} ({entity} #{eid}) ━━").format(label=label, entity=target.entity, eid=eid))
             if not local_path.is_file():
                 doc["state"] = "ローカルにファイルなし"
-                res.say("  ローカルにファイルなし（eLabFTW にのみ存在）\n")
+                res.say(tr("  ローカルにファイルなし（eLabFTW にのみ存在）\n", "  File missing locally (only available in eLabFTW)\n"))
                 has_diff = True
                 continue
             try:
@@ -1394,7 +1505,8 @@ def run_diff(args, echo=None) -> CommandResult:
                 reason = error_text(e, get_client_for_target(config, target)[1])
                 doc["error"] = reason
                 failed = True
-                res.warn(f"  eLabFTW #{eid} の取得に失敗: {reason}\n")
+                res.warn(tr("  eLabFTW #{eid} の取得に失敗: {reason}\n",
+                            "  Failed to fetch eLabFTW entry #{eid}: {reason}\n").format(eid=eid, reason=reason))
                 continue
             if bodies:
                 doc["asset_changes"] = syncer.asset_changes(filename, local_md, observed, uploads)
@@ -1407,7 +1519,7 @@ def run_diff(args, echo=None) -> CommandResult:
                 if previous.get("error"):
                     doc["error"] = previous["error"]
                     failed = True
-            res.say(f"  状態: {result['state']}")
+            res.say(tr("  状態: {state}", "  Status: {state}").format(state=state_label(result['state'])))
             syncer._print_next_actions(result["state"], filename, eid)
             if _show_document_diff(syncer, target, baseline, eid, data, uploads, local_path, mapping, links, doc, local_md,
                                    bodies=bodies):
@@ -1415,17 +1527,18 @@ def run_diff(args, echo=None) -> CommandResult:
             elif result.get("local_changed"):
                 doc["local_changed"] = True
                 # Body unchanged, but images, attachments or settings (tags, category, format) changed.
-                res.say("  本文の差分なし（画像・添付ファイル、または設定のタグ・カテゴリ・本文形式が変わっています。push で送信されます）")
+                res.say(tr("  本文の差分なし（画像・添付ファイル、または設定のタグ・カテゴリ・本文形式が変わっています。push で送信されます）",
+                           "  Body unchanged. Push to send changes to images, attachments, or configured tags, category or body format."))
                 has_diff = True
             elif result["state"] != "最新":
-                res.say("  本文の差分なし")
+                res.say(tr("  本文の差分なし", "  Body unchanged"))
                 has_diff = True
             else:
-                res.say("  差分なし")
+                res.say(tr("  差分なし", "  No changes"))
             res.say()
 
     if not has_diff and not failed:
-        res.say("すべて最新です")
+        res.say(tr("すべて最新です", "Everything is up to date."))
     res.data["has_diff"] = has_diff
     res.exit_code = int(failed)
     return res
@@ -1442,8 +1555,12 @@ def cmd_diff(args):
 
 
 def _template_dir():
-    """パッケージ同梱の template ディレクトリを返す。"""
-    return Path(__file__).resolve().parent / "template"
+    """Find the templates in a wheel or an editable source checkout."""
+    package = Path(__file__).resolve().parent
+    bundled = package / "template"
+    if not bundled.is_dir() and package.parent.name == "src" and (package.parent.parent / "pyproject.toml").is_file():
+        return package.parent.parent / "template"
+    return bundled
 
 
 def _copy_template_files(docs_dir):
@@ -1454,51 +1571,60 @@ def _copy_template_files(docs_dir):
 
     for name in [".gitignore", "README.md"]:
         src = tmpl / name
+        if name == "README.md":
+            src = tmpl / tr("README.md", "README.en.md")
         if not src.exists():
             continue
         dst = Path(name)
         if dst.exists():
-            print(f"  {name} は既に存在するためスキップ")
+            print(tr("  {} は既に存在するためスキップ", "  Skipping existing {}").format(name))
         else:
             shutil.copy2(src, dst)
-            print(f"  {name} を作成しました")
+            print(tr("  {} を作成しました", "  Created {}").format(name))
 
     docs_path = Path(docs_dir)
     if not docs_path.exists():
         docs_path.mkdir(parents=True)
         (docs_path / ".gitkeep").touch()
-        print(f"  {docs_dir} ディレクトリを作成しました")
+        print(tr("  {} ディレクトリを作成しました", "  Created directory {}").format(docs_dir))
 
 
 def cmd_init(args):
     config_path = Path(args.config)
 
     if config_path.exists():
-        ans = input(f"{config_path} は既に存在します。上書きしますか？ [y/N]: ").strip().lower()
+        ans = input(tr("{} は既に存在します。上書きしますか？ [y/N]: ",
+                       "{} already exists. Overwrite it? [y/N]: ").format(config_path)).strip().lower()
         if ans != "y":
-            print("中止しました")
+            print(tr("中止しました", "Cancelled."))
             return
 
-    print("=== elab-doc-sync セットアップ ===\n")
+    print(tr("=== elab-doc-sync セットアップ ===\n", "=== elab-doc-sync setup ===\n"))
 
     url = ""
     while not url:
-        url = input("eLabFTW の URL: ").strip().rstrip("/")
+        url = input(tr("eLabFTW の URL: ", "eLabFTW URL: ")).strip().rstrip("/")
         # 設定の読み込みと同じ条件で確かめる（保存した設定を push・pull で読めるように）。値は表示しない。
         if url and not _valid_server_url(url):
-            print("  URL が不正です。https://elab.example.com のように、空白を含まない http:// または https:// の URL を入力してください")
+            print(tr("  URL が不正です。https://elab.example.com のように、空白を含まない http:// または https:// の URL を入力してください",
+                     "  Invalid URL. Enter an http:// or https:// URL without spaces, such as https://elab.example.com."))
             url = ""
 
-    ssl_input = input("SSL 証明書を検証しますか？ [Y/n]: ").strip().lower()
+    ssl_input = input(tr("SSL 証明書を検証しますか？ [Y/n]: ", "Verify TLS certificates? [Y/n]: ")).strip().lower()
     verify_ssl = ssl_input != "n"
 
-    docs_dir = input("Markdown ファイルを置くディレクトリ（空欄で docs/）: ").strip() or "docs/"
-    pattern = input("同期する Markdown のファイルパターン（空欄で *.md）: ").strip() or "*.md"
+    docs_dir = input(tr("Markdown ファイルを置くディレクトリ（空欄で docs/）: ",
+                        "Directory for Markdown files [docs/]: ")).strip() or "docs/"
+    pattern = input(tr("同期する Markdown のファイルパターン（空欄で *.md）: ",
+                       "Markdown file pattern [*.md]: ")).strip() or "*.md"
 
-    entity_input = input("送信先 — items(resources): リソース / experiments: 実験ノート [items]: ").strip().lower() or "items"
+    entity_input = input(tr("送信先 — items(resources): リソース / experiments: 実験ノート [items]: ",
+                            "Destination (items = resources, experiments = experiment records) [items]: ")).strip().lower() or "items"
     entity_input = _normalize_entity(entity_input)
 
-    fmt_input = input(f"送信形式 — md: Markdown のまま / html: HTML に変換 [{BODY_FORMAT_INIT}]: ").strip().lower() or BODY_FORMAT_INIT
+    fmt_input = input(tr("送信形式 — md: Markdown のまま / html: HTML に変換 [{}]: ",
+                         "Body format (md for Markdown or html to convert to HTML) [{}]: "
+                         ).format(BODY_FORMAT_INIT)).strip().lower() or BODY_FORMAT_INIT
 
     target = {"docs_dir": docs_dir, "pattern": pattern, "mode": "each", "entity": entity_input, "body_format": fmt_input, "title": ""}
 
@@ -1509,21 +1635,27 @@ def cmd_init(args):
 
     atomic_write(config_path, yaml.dump(data, default_flow_style=False, allow_unicode=True))
 
-    print("  Git管理対象外: .elab-sync.yaml, .elab-sync-ids/, .elab-sync-backups/, .elab-displaced-*/, .elab-sync-operations/, .elab-sync-recovery.json")
+    print(tr("  Git管理対象外: ", "  Keep these files and directories out of Git: ")
+          + ".elab-sync.yaml, .elab-sync-ids/, .elab-sync-backups/, .elab-displaced-*/, .elab-sync-operations/, .elab-sync-recovery.json")
 
     # テンプレートファイルのコピー
-    print("\nテンプレートファイルを展開中...")
+    print(tr("\nテンプレートファイルを展開中...", "\nCopying project templates..."))
     _copy_template_files(docs_dir)
 
-    print(f"\n✅ 設定ファイルを作成しました: {config_path}")
-    print(
+    print(tr("\n✅ 設定ファイルを作成しました: {}", "\n✅ Created configuration file: {}").format(config_path))
+    print(tr(
         "\n次に、eLabFTW の API キーを設定してください:\n"
-        f"  {config_path} の elabftw.api_key にキーを記入するか、\n"
+        "  {} の elabftw.api_key にキーを記入するか、\n"
         "  環境変数 ELABFTW_API_KEY を設定してください（環境変数が優先されます）。\n"
         "\n準備ができたら以下で同期を開始できます:\n"
         "  uv run elab-doc-sync --dry-run  （確認）\n"
-        "  uv run elab-doc-sync            （実行）"
-    )
+        "  uv run elab-doc-sync            （実行）",
+        "\nSet the ELABFTW_API_KEY environment variable or fill in elabftw.api_key in {}.\n"
+        "The environment variable takes precedence.\n"
+        "\nWhen ready, run these commands to preview changes and then push them:\n"
+        "  esync --dry-run\n"
+        "  esync"
+    ).format(config_path))
 
 
 @project_command
@@ -1536,10 +1668,11 @@ def run_clone(args, echo=None) -> CommandResult:
 
     url = args.url.rstrip("/")
     if not _valid_server_url(url):
-        return res.fail("エラー: --url が不正です。https://elab.example.com のように、空白を含まない http:// または https:// の URL を指定してください", 2)
+        return res.fail(tr("エラー: --url が不正です。https://elab.example.com のように、空白を含まない http:// または https:// の URL を指定してください",
+                           "Error: Invalid --url. Use an http:// or https:// URL without spaces, such as https://elab.example.com."), 2)
     api_key = _os.environ.get("ELABFTW_API_KEY", "").strip()
     if not api_key:
-        return res.fail("エラー: 環境変数 ELABFTW_API_KEY を設定してください")
+        return res.fail(tr("エラー: 環境変数 ELABFTW_API_KEY を設定してください", "Error: Set the ELABFTW_API_KEY environment variable."))
 
     entity = _normalize_entity(args.entity)
     ids = args.id
@@ -1550,7 +1683,8 @@ def run_clone(args, echo=None) -> CommandResult:
     # 既存ディレクトリへの上書き防止
     dir_created = False
     if project_dir.exists() and any(project_dir.iterdir()):
-        return res.fail(f"エラー: {project_dir} は既に存在し、空ではありません")
+        return res.fail(tr("エラー: {project_dir} は既に存在し、空ではありません",
+                           "Error: {project_dir} already exists and is not empty.").format(project_dir=project_dir))
     if not project_dir.exists():
         dir_created = True
 
@@ -1580,7 +1714,8 @@ def run_clone(args, echo=None) -> CommandResult:
                 reason = error_text(exc, api_key)
                 doc["error"] = reason
                 failed = True
-                res.warn(f"  #{eid} の確認に失敗: {reason}")
+                res.warn(tr("  #{eid} の確認に失敗: {reason}",
+                            "  Failed to check #{eid}: {reason}").format(eid=eid, reason=reason))
         res.exit_code = int(failed)
         return res
 
@@ -1596,7 +1731,7 @@ def run_clone(args, echo=None) -> CommandResult:
     }
     config_path = project_dir / ".elab-sync.yaml"
     atomic_write(config_path, yaml.dump(config_data, default_flow_style=False, allow_unicode=True))
-    res.say(f"  {config_path} を作成しました")
+    res.say(tr("  {config_path} を作成しました", "  Created {config_path}").format(config_path=config_path))
 
     # エンティティ取得・保存
     target = __import__("elab_doc_sync.config", fromlist=["TargetConfig"]).TargetConfig(
@@ -1605,7 +1740,7 @@ def run_clone(args, echo=None) -> CommandResult:
     )
     syncer = EachDocsSyncer(client, target, project_dir)
     mapping = {}
-    entity_label = "実験ノート" if entity == "experiments" else "リソース"
+    entity_label = _entity_label(entity)
     cloned = 0
 
     for eid in ids:
@@ -1616,7 +1751,9 @@ def run_clone(args, echo=None) -> CommandResult:
         except Exception as e:
             reason = error_text(e, api_key)
             doc["error"] = reason
-            res.warn(f"  {entity_label} #{eid} の取得に失敗: {reason}")
+            res.warn(tr("  {entity_label} #{eid} の取得に失敗: {reason}",
+                        "  Failed to fetch {entity_label} #{eid}: {reason}").format(
+                        entity_label=entity_label, eid=eid, reason=reason))
             continue
 
         try:
@@ -1630,7 +1767,7 @@ def run_clone(args, echo=None) -> CommandResult:
         except Exception as exc:
             reason = error_text(exc, api_key)
             doc["error"] = reason
-            res.warn(f"  #{eid} の取得に失敗: {reason}")
+            res.warn(tr("  #{eid} の取得に失敗: {reason}", "  Failed to fetch #{eid}: {reason}").format(eid=eid, reason=reason))
             if (project_dir / RECOVERY).exists():
                 raise RuntimeError(reason) from None
 
@@ -1644,7 +1781,7 @@ def run_clone(args, echo=None) -> CommandResult:
                 p.unlink(missing_ok=True)
             shutil.rmtree(docs_path, ignore_errors=True)
             shutil.rmtree(project_dir / ".elab-sync-ids", ignore_errors=True)
-        return res.fail("\nエラー: エンティティを1件も取得できませんでした")
+        return res.fail(tr("\nエラー: エンティティを1件も取得できませんでした", "\nError: Could not retrieve any entries."))
 
     syncer._save_mapping(mapping)
 
@@ -1653,10 +1790,13 @@ def run_clone(args, echo=None) -> CommandResult:
     if not gitignore.exists():
         gitignore.write_text(".elab-sync-ids/\n.elab-sync.yaml\n.elab-sync-backups/\n.elab-displaced-*/\n.elab-sync-operations/\n.elab-sync-recovery.json\n")
 
-    res.say(f"\n✅ プロジェクトを作成しました: {project_dir}/ ({cloned} 件)")
-    res.say(f"   API キーを設定してください:")
-    res.say(f"     環境変数: export ELABFTW_API_KEY=\"your_key\"")
-    res.say(f"     または {config_path} の elabftw.api_key に記入")
+    res.say(tr("\n✅ プロジェクトを作成しました: {project_dir}/ ({cloned} 件)",
+               "\n✅ Created project: {project_dir}/ (entries: {cloned})").format(project_dir=project_dir, cloned=cloned))
+    res.say(tr("   API キーを設定してください:", "   Configure your API key:"))
+    res.say(tr("     環境変数: export ELABFTW_API_KEY=\"your_key\"",
+               "     Environment variable: export ELABFTW_API_KEY=\"your_key\""))
+    res.say(tr("     または {config_path} の elabftw.api_key に記入",
+               "     Or set elabftw.api_key in {config_path}").format(config_path=config_path))
     res.data["cloned"] = cloned
     res.exit_code = int(cloned != len(ids))
     return res
@@ -1707,14 +1847,18 @@ def _check_path_priority():
         resolved = Path(paths[0])
         parts_lower = [p.lower() for p in resolved.parts]
         if ".venv" in parts_lower or "venv" in parts_lower:
-            print(f"\n⚠ 警告: PATH 上で .venv 内の esync が優先されています")
-            print(f"  実行パス: {resolved}")
-            print(f"  → .venv 内の古いバージョンが使われている可能性があります")
+            print(tr("\n⚠ 警告: PATH 上で .venv 内の esync が優先されています",
+                     "\n⚠ Warning: PATH selects esync from a virtual environment."))
+            print(tr("  実行パス: {0}", "  Executable: {0}").format(resolved))
+            print(tr("  → .venv 内の古いバージョンが使われている可能性があります", "  → This may be an older version of esync."))
             print(f"")
-            print(f"  解決方法:")
-            print(f"    1. プロジェクトディレクトリで `uv sync` を実行して .venv をクリーンアップ")
-            print(f"    2. または .venv/{'Scripts' if sys.platform == 'win32' else 'bin'}/esync を手動削除")
-            print(f"    3. 新しいターミナルを開いて `esync --version` で確認")
+            print(tr("  解決方法:", "  To fix this:"))
+            print(tr("    1. プロジェクトディレクトリで `uv sync` を実行して .venv をクリーンアップ",
+                     "    1. Run `uv sync` in your project directory to clean up .venv."))
+            print(tr("    2. または .venv/{0}/esync を手動削除",
+                     "    2. Alternatively, remove .venv/{0}/esync manually.").format('Scripts' if sys.platform == 'win32' else 'bin'))
+            print(tr("    3. 新しいターミナルを開いて `esync --version` で確認",
+                     "    3. Open a new terminal and run `esync --version`."))
     except Exception:
         pass
 
@@ -1722,7 +1866,7 @@ def _check_path_priority():
 def cmd_update(args):
     """ツール自体を最新版に更新する。"""
     import subprocess
-    print("elab-doc-sync を最新版に更新しています...")
+    print(tr("elab-doc-sync を最新版に更新しています...", "Updating elab-doc-sync to the latest version..."))
     try:
         subprocess.run(["uv", "tool", "install", "--force", REPO_URL], check=True)
         # 更新後のバージョンを表示
@@ -1731,14 +1875,14 @@ def cmd_update(args):
                 ["uv", "tool", "run", "esync", "--version"],
                 capture_output=True, text=True)
             ver = result.stdout.strip()
-            print(f"\n✅ 更新が完了しました（{ver}）")
+            print(tr("\n✅ 更新が完了しました（{0}）", "\n✅ Update complete ({0})").format(ver))
         except Exception:
-            print("\n✅ 更新が完了しました")
+            print(tr("\n✅ 更新が完了しました", "\n✅ Update complete"))
     except FileNotFoundError:
-        print("エラー: uv が見つかりません。https://docs.astral.sh/uv/ からインストールしてください", file=sys.stderr)
+        print(tr("エラー: uv が見つかりません。https://docs.astral.sh/uv/ からインストールしてください", "Error: uv was not found. Install it from https://docs.astral.sh/uv/"), file=sys.stderr)
         sys.exit(1)
     except subprocess.CalledProcessError:
-        print("⚠ 自動更新に失敗しました。手動で実行してください:", file=sys.stderr)
+        print(tr("⚠ 自動更新に失敗しました。手動で実行してください:", "⚠ Automatic update failed. Run this command manually:"), file=sys.stderr)
         print(f"  uv tool install --force {REPO_URL}", file=sys.stderr)
         sys.exit(1)
 
@@ -1799,9 +1943,9 @@ def run_tag(args, echo=None) -> CommandResult:
     direct_id = getattr(args, "id", None)
     direct_entity = getattr(args, "entity", None)
     if direct_entity and not direct_id:
-        return res.fail("エラー: --entity 指定時は --id も指定してください")
+        return res.fail(tr("エラー: --entity 指定時は --id も指定してください", "Error: --entity requires --id."))
     if direct_id and not direct_entity:
-        return res.fail("エラー: --id 指定時は --entity も指定してください（items / experiments / resources）")
+        return res.fail(tr("エラー: --id 指定時は --entity も指定してください（items / experiments / resources）", "Error: --id requires --entity (items / experiments / resources)."))
     if direct_id and direct_entity:
         entity_type = _normalize_entity(direct_entity)
         _tag_action(res, _direct_client(config, args.target), args, entity_type, direct_id)
@@ -1815,7 +1959,7 @@ def run_tag(args, echo=None) -> CommandResult:
         ids = _get_entity_ids(client, syncer, target, direct_id, migrate=not dry_run)
         if not ids:
             res.data["unsynced_targets"].append(target.title or target.docs_dir)
-            res.say(f"  [{target.title or target.docs_dir}] 同期済みエンティティなし")
+            res.say(tr("  [{0}] 同期済みエンティティなし", "  [{0}] No synced entries").format(target.title or target.docs_dir))
             continue
 
         for eid, etype in ids:
@@ -1841,33 +1985,35 @@ def _tag_action(res, client, args, entity_type, entity_id, target=None):
     if args.tag_action == "list":
         tag_names = _tag_names(client, entity_type, entity_id)
         entry["tags"] = tag_names
-        res.say(f"  {label}: {', '.join(tag_names) if tag_names else '(タグなし)'}")
+        res.say("  {0}: {1}".format(label, ', '.join(tag_names) if tag_names else tr("(タグなし)", "(no tags)")))
         return
     entry["tag"] = args.tag_name
     if args.tag_action == "add":
         if dry_run:
             if args.tag_name in _tag_names(client, entity_type, entity_id):
                 entry["result"] = "exists"
-                res.say(f"  {label}: タグ「{args.tag_name}」は既にあります")
+                res.say(tr("  {0}: タグ「{1}」は既にあります", "  {0}: Tag “{1}” already exists").format(label, args.tag_name))
             else:
                 entry["result"] = "would_add"
-                res.say(f"  {label}: タグ「{args.tag_name}」を追加予定")
+                res.say(tr("  {0}: タグ「{1}」を追加予定", "  {0}: Would add tag “{1}”").format(label, args.tag_name))
             return
         client.add_tag(entity_type, entity_id, args.tag_name)
         entry["result"] = "added"
-        res.say(f"  {label}: タグ「{args.tag_name}」を追加しました")
+        res.say(tr("  {0}: タグ「{1}」を追加しました", "  {0}: Added tag “{1}”").format(label, args.tag_name))
     elif args.tag_action == "remove":
         if dry_run:
             found = args.tag_name in _tag_names(client, entity_type, entity_id)
             entry["result"] = "would_remove" if found else "not_found"
-            res.say(f"  {label}: タグ「{args.tag_name}」{'を外す予定' if found else 'が見つかりません'}")
+            message = (tr("  {0}: タグ「{1}」を外す予定", "  {0}: Would remove tag “{1}”") if found
+                       else tr("  {0}: タグ「{1}」が見つかりません", "  {0}: Tag “{1}” not found"))
+            res.say(message.format(label, args.tag_name))
             return
         if client.untag_by_name(entity_type, entity_id, args.tag_name):
             entry["result"] = "removed"
-            res.say(f"  {label}: タグ「{args.tag_name}」を外しました")
+            res.say(tr("  {0}: タグ「{1}」を外しました", "  {0}: Removed tag “{1}”").format(label, args.tag_name))
         else:
             entry["result"] = "not_found"
-            res.say(f"  {label}: タグ「{args.tag_name}」が見つかりません")
+            res.say(tr("  {0}: タグ「{1}」が見つかりません", "  {0}: Tag “{1}” not found").format(label, args.tag_name))
 
 
 def _tracked_documents(config, project_root, targets):
@@ -1896,12 +2042,11 @@ def _select_tracked(docs, spec, hint):
     matches = _path_selector("file", spec)
     hits = [doc for doc in docs if matches(doc[1])]
     if not hits:
-        raise ValueError(f"同期済みの文書が見つかりません: {spec}（{hint}）")
+        raise ValueError(tr("同期済みの文書が見つかりません: {0}（{1}）", "No synced document found: {0} ({1})").format(spec, hint))
     for target, path, eid, link_file, current in hits:
         if not current:
-            raise ValueError(f"{path} は同期後に接続先または種別が変わっています。現在の接続先で ID を確認し、"
-                             f"esync link <ID> --file {_shell_quote(link_file)} --target {_shell_quote(target.title or target.docs_dir)} で"
-                             f"紐付け直してください（ID が変わる場合は先に esync rm {_shell_quote(str(path))} で解除）")
+            raise ValueError(tr("{0} は同期後に接続先または種別が変わっています。現在の接続先で ID を確認し、esync link <ID> --file {1} --target {2} で紐付け直してください（ID が変わる場合は先に esync rm {3} で解除）",
+                                "The server or entry type for {0} has changed since the last sync. Verify the ID on the current server and relink with esync link <ID> --file {1} --target {2}. If the ID has changed, first untrack it with esync rm {3}.").format(path, _shell_quote(link_file), _shell_quote(target.title or target.docs_dir), _shell_quote(str(path))))
     return [(target, path, eid) for target, path, eid, link_file, current in hits]
 
 
@@ -1913,14 +2058,15 @@ def _resolve_link_destinations(config, project_root, specs, to):
     for spec in map(str, specs):
         if spec.isdigit():
             if not to_type:
-                raise ValueError(f"ID {spec} のリンク先の種別を --to で指定してください")
+                raise ValueError(tr("ID {0} のリンク先の種別を --to で指定してください",
+                                    "Specify the destination type for ID {0} using --to.").format(spec))
             dests.append((to_type, int(spec), None))
             continue
         if docs is None:
             docs = _tracked_documents(config, project_root, config.targets)
-        for target, path, eid in _select_tracked(docs, spec, "push 前の文書はリンク先に指定できません"):
+        for target, path, eid in _select_tracked(docs, spec, tr("push 前の文書はリンク先に指定できません", "Push the document before using it as a link destination.")):
             if to_type and target.entity != to_type:
-                raise ValueError(f"{path} は{_entity_label(target.entity)}です（--to {to} と一致しません）")
+                raise ValueError(tr("{0} は{1}です（--to {2} と一致しません）", "{0} is a {1} and does not match --to {2}.").format(path, _entity_label(target.entity), to))
             dests.append((target.entity, eid, get_client_for_target(config, target)[0]))
     return list(dict.fromkeys(dests))
 
@@ -1940,11 +2086,11 @@ def run_relate(args, echo=None) -> CommandResult:
     direct_entity = getattr(args, "entity", None)
     from_specs = getattr(args, "from_docs", None) or []
     if direct_entity and not direct_id:
-        raise ValueError("--entity 指定時は --id も指定してください")
+        raise ValueError(tr("--entity 指定時は --id も指定してください", "--entity requires --id."))
     if direct_id and not direct_entity:
-        raise ValueError("--id 指定時は --entity も指定してください（items / experiments / resources）")
+        raise ValueError(tr("--id 指定時は --entity も指定してください（items / experiments / resources）", "--id requires --entity (items / experiments / resources)."))
     if direct_id and from_specs:
-        raise ValueError("--from と --id は同時に指定できません")
+        raise ValueError(tr("--from と --id は同時に指定できません", "Use either --from or --id."))
     dests = []
     if args.relate_action != "list":
         dests = _resolve_link_destinations(config, project_root, args.target_ids, getattr(args, "to", None))
@@ -1956,7 +2102,7 @@ def run_relate(args, echo=None) -> CommandResult:
     elif from_specs:
         targets = [t for t in config.targets if _matches_target(t, args.target)]
         docs = _tracked_documents(config, project_root, targets)
-        hint = "push 前の文書か、-t の対象外です" if args.target else "push 前の文書はリンク元に指定できません"
+        hint = tr("push 前の文書か、-t の対象外です", "The document has not been pushed or is outside the selected target.") if args.target else tr("push 前の文書はリンク元に指定できません", "Push the document before using it as a link source.")
         for spec in from_specs:
             for target, path, eid in _select_tracked(docs, spec, hint):
                 sources.append((get_client_for_target(config, target), target.entity, eid))
@@ -1968,7 +2114,7 @@ def run_relate(args, echo=None) -> CommandResult:
             ids = _get_entity_ids(None, syncer, target, migrate=not dry_run)
             if not ids:
                 res.data["unsynced_targets"].append(target.title or target.docs_dir)
-                res.say(f"  [{target.title or target.docs_dir}] 同期済みエンティティなし")
+                res.say(tr("  [{0}] 同期済みエンティティなし", "  [{0}] No synced entries").format(target.title or target.docs_dir))
                 continue
             connection = get_client_for_target(config, target)
             sources.extend((connection, etype, eid) for eid, etype in ids)
@@ -1978,8 +2124,8 @@ def run_relate(args, echo=None) -> CommandResult:
         for dest_type, dest_id, dest_url in dests:
             # 同じホストでもパスが違えば別の eLabFTW なので、ベース URL 全体で比べる
             if dest_url is not None and dest_url.rstrip("/") != connection[0].rstrip("/"):
-                raise ValueError(f"{_entity_label(etype)} #{eid} と{_entity_label(dest_type)} #{dest_id} は"
-                                 f"接続先のサーバーが異なるため、リンクできません")
+                raise ValueError(tr("{0} #{1} と{2} #{3} は接続先のサーバーが異なるため、リンクできません",
+                                    "Cannot link {0} #{1} and {2} #{3} across different servers.").format(_entity_label(etype), eid, _entity_label(dest_type), dest_id))
 
     clients = {}
     for connection, etype, eid in sources:
@@ -2006,7 +2152,7 @@ def _relate_action(res, client, action, entity_type, entity_id, dests, dry_run=F
             links = client.list_links(entity_type, entity_id, link_type)
             source["links"][link_type] = [{"id": l.get("entityid"), "title": l.get("title") or ""} for l in links]
             shown = ", ".join(f"#{l.get('entityid')} {l.get('title') or ''}".rstrip() for l in links)
-            res.say(f"    {_entity_label(link_type)}: {shown or '(リンクなし)'}")
+            res.say("    {0}: {1}".format(_entity_label(link_type), shown or tr("(リンクなし)", "(no links)")))
         return
     res.data["sources"].append({"server": server, "entity": entity_type, "entity_id": entity_id})
     for link_type, target_id in dests:
@@ -2016,38 +2162,38 @@ def _relate_action(res, client, action, entity_type, entity_id, dests, dry_run=F
         res.data["changes"].append(change)
         if link_type == entity_type and target_id == entity_id:
             change["result"] = "self"
-            res.say(f"  {label}: 自分自身へのリンクはスキップしました")
+            res.say(tr("  {0}: 自分自身へのリンクはスキップしました", "  {0}: Skipped self-link").format(label))
             continue
         existing = {l.get("entityid") for l in client.list_links(entity_type, entity_id, link_type)}
         if action == "add":
             if target_id in existing:
                 change["result"] = "exists"
-                res.say(f"  {label}: {target_label} #{target_id} へのリンクは既にあります")
+                res.say(tr("  {0}: {1} #{2} へのリンクは既にあります", "  {0}: Already linked to {1} #{2}").format(label, target_label, target_id))
             elif dry_run:
                 change["result"] = "would_add"
-                res.say(f"  {label}: {target_label} #{target_id} へのリンクを追加予定")
+                res.say(tr("  {0}: {1} #{2} へのリンクを追加予定", "  {0}: Would add a link to {1} #{2}").format(label, target_label, target_id))
             else:
                 client.add_link(entity_type, entity_id, link_type, target_id)
                 change["result"] = "added"
-                res.say(f"  {label}: {target_label} #{target_id} へのリンクを追加しました")
+                res.say(tr("  {0}: {1} #{2} へのリンクを追加しました", "  {0}: Added a link to {1} #{2}").format(label, target_label, target_id))
         elif action == "remove":
             if target_id in existing and dry_run:
                 change["result"] = "would_remove"
-                res.say(f"  {label}: {target_label} #{target_id} へのリンクを外す予定")
+                res.say(tr("  {0}: {1} #{2} へのリンクを外す予定", "  {0}: Would remove the link to {1} #{2}").format(label, target_label, target_id))
             elif target_id in existing:
                 client.remove_link(entity_type, entity_id, link_type, target_id)
                 change["result"] = "removed"
-                res.say(f"  {label}: {target_label} #{target_id} へのリンクを外しました")
+                res.say(tr("  {0}: {1} #{2} へのリンクを外しました", "  {0}: Removed the link to {1} #{2}").format(label, target_label, target_id))
             else:
                 change["result"] = "not_found"
-                res.say(f"  {label}: {target_label} #{target_id} へのリンクが見つかりません")
+                res.say(tr("  {0}: {1} #{2} へのリンクが見つかりません", "  {0}: No link found to {1} #{2}").format(label, target_label, target_id))
 
 
 def _editable_metadata(raw):
     def checked_float(text):
         number = float(text)
         if not Decimal(text).is_finite() or Decimal(str(number)) != Decimal(text):
-            raise ValueError("精度を保てない数値が含まれています")
+            raise ValueError(tr("精度を保てない数値が含まれています", "A numeric value would lose precision."))
         return number
 
     if raw is None or raw == "":
@@ -2058,7 +2204,7 @@ def _editable_metadata(raw):
         # API が JSON オブジェクトで返した場合、小数は Decimal のまま取得してある。
         value = json.loads(json.dumps(raw, default=checked_float, allow_nan=False))
     if not isinstance(value, dict):
-        raise ValueError("メタデータは JSON オブジェクトである必要があります")
+        raise ValueError(tr("メタデータは JSON オブジェクトである必要があります", "Metadata must be a JSON object."))
     return value
 
 
@@ -2083,20 +2229,20 @@ def run_metadata(args, echo=None) -> CommandResult:
         # 送信前にすべての指定を確認する
         if getattr(args, "edit_stdin", False):
             if not getattr(args, "expect_article_url", None) or args.keyvalues:
-                raise ValueError("--edit-stdin には --expect-article-url が必要です。値は標準入力で指定してください")
+                raise ValueError(tr("--edit-stdin には --expect-article-url が必要です。値は標準入力で指定してください", "--edit-stdin requires --expect-article-url. Supply the value on standard input."))
             edit = json.load(sys.stdin)
             if not isinstance(edit, dict) or set(edit) - {"key", "value", "previous_token"}:
-                raise ValueError("標準入力には key・value と任意の previous_token を指定してください")
+                raise ValueError(tr("標準入力には key・value と任意の previous_token を指定してください", "Provide key, value and an optional previous_token on standard input."))
             if "previous_token" in edit and (not isinstance(edit["previous_token"], str) or not re.fullmatch("[0-9a-f]{64}", edit["previous_token"])):
-                raise ValueError("previous_token の形式が不正です")
+                raise ValueError(tr("previous_token の形式が不正です", "Invalid previous_token format."))
             if not isinstance(edit.get("key"), str) or not edit["key"] or not isinstance(edit.get("value"), str):
-                raise ValueError("編集するキーと値を JSON 文字列で指定してください")
+                raise ValueError(tr("編集するキーと値を JSON 文字列で指定してください", "Provide the key and value as JSON strings."))
             pairs[edit["key"]] = edit["value"]
         elif not args.keyvalues:
-            raise ValueError("key=value を指定してください")
+            raise ValueError(tr("key=value を指定してください", "Specify key=value."))
         for kv in args.keyvalues:
             if "=" not in kv:
-                return res.fail(f"エラー: '{kv}' は key=value 形式ではありません")
+                return res.fail(tr("エラー: '{0}' は key=value 形式ではありません", "Error: '{0}' is not in key=value format.").format(kv))
             k, v = kv.split("=", 1)
             pairs[k] = v
 
@@ -2108,7 +2254,7 @@ def run_metadata(args, echo=None) -> CommandResult:
         ids = _get_entity_ids(client, syncer, target, getattr(args, "id", None), migrate=not dry_run)
         if not ids:
             res.data["unsynced_targets"].append(target.title or target.docs_dir)
-            res.say(f"  [{target.title or target.docs_dir}] 同期済みエンティティなし")
+            res.say(tr("  [{0}] 同期済みエンティティなし", "  [{0}] No synced entries").format(target.title or target.docs_dir))
             continue
 
         for eid, etype in ids:
@@ -2121,7 +2267,7 @@ def run_metadata(args, echo=None) -> CommandResult:
                     try:
                         meta = _editable_metadata(client.get_metadata_raw(etype, eid, exact_numbers=True))
                     except ValueError as exc:
-                        return res.fail(f"既存メタデータを読み取れません: {exc}")
+                        return res.fail(tr("既存メタデータを読み取れません: {0}", "Cannot read existing metadata: {0}").format(exc))
                     entry["fields"] = [{"key": key, "token": _metadata_value_token(value),
                                         "text": value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}
                                        for key, value in meta.items()]
@@ -2137,29 +2283,31 @@ def run_metadata(args, echo=None) -> CommandResult:
                     try:
                         existing = _editable_metadata(raw)
                     except ValueError as exc:
-                        return res.fail(f"既存メタデータを読み取れないため更新を中止しました: {exc}")
+                        return res.fail(tr("既存メタデータを読み取れないため更新を中止しました: {0}",
+                                           "Update aborted because existing metadata could not be read: {0}").format(exc))
                     if edit is not None:
                         key = edit["key"]
                         current = _metadata_value_token(existing[key]) if key in existing else None
                         if current != edit.get("previous_token"):
-                            return res.fail("編集中にメタデータが変わりました。一覧を更新してやり直してください")
+                            return res.fail(tr("編集中にメタデータが変わりました。一覧を更新してやり直してください", "Metadata changed while you were editing. Refresh the list and try again."))
                     if any(isinstance(existing.get(key), (dict, list)) for key in pairs):
-                        return res.fail("オブジェクトや配列の値は文字列で上書きできません")
+                        return res.fail(tr("オブジェクトや配列の値は文字列で上書きできません", "Cannot overwrite an object or array with a string."))
                 else:
                     existing = client.get_metadata(etype, eid)
                 if raw and not existing and not getattr(args, "expect_article_url", None):
                     entry["unreadable_existing"] = True
-                    res.warn(f"  {label}: ⚠ 既存メタデータの読み取りに失敗しました（上書きされます）")
+                    res.warn(tr("  {0}: ⚠ 既存メタデータの読み取りに失敗しました（上書きされます）",
+                                "  {0}: ⚠ Could not read existing metadata. It will be overwritten.").format(label))
                 existing.update(pairs)
                 entry["metadata"] = existing
                 if dry_run:
                     entry["result"] = "would_update"
-                    res.say(f"  {label}: メタデータを更新予定")
+                    res.say(tr("  {0}: メタデータを更新予定", "  {0}: Would update metadata").format(label))
                     res.say(f"    {json.dumps(existing, ensure_ascii=False, indent=2)}")
                     continue
                 client.update_metadata(etype, eid, existing)
                 entry["result"] = "updated"
-                res.say(f"  {label}: メタデータを更新しました")
+                res.say(tr("  {0}: メタデータを更新しました", "  {0}: Updated metadata").format(label))
     return res
 
 
@@ -2190,7 +2338,7 @@ def run_whoami(args, echo=None) -> CommandResult:
                 reason = error_text(exc)  # 例外文に含まれる URL の認証情報を伏せる
                 res.data["profiles"].append({"profile": name, "url": public_url(profile.url) if profile.url else None,
                                              "error": reason})
-                res.say(f"  エラー: {reason}")
+                res.say(tr("  エラー: {0}", "  Error: {0}").format(reason))
                 res.say()
                 continue
         else:
@@ -2204,8 +2352,8 @@ def run_whoami(args, echo=None) -> CommandResult:
             user = client._req("GET", "/api/v2/users/me").json()
         except Exception as e:
             # 例外メッセージに API キーが含まれることがある（不正な文字を含むキーのヘッダーエラーなど）
-            info["error"] = f"API接続失敗 ({error_text(e, api_key)})"
-            res.say(f"  エラー: {info['error']}")
+            info["error"] = tr("API接続失敗 ({0})", "API connection failed ({0})").format(error_text(e, api_key))
+            res.say(tr("  エラー: {0}", "  Error: {0}").format(info['error']))
             res.say()
             continue
 
@@ -2223,19 +2371,19 @@ def run_whoami(args, echo=None) -> CommandResult:
                     team={"id": active_team_id, "name": active_team_name} if active_team_id else None,
                     teams=[{"id": t.get("id"), "name": t.get("name")} for t in teams])
 
-        res.say(f"  ユーザー: {user.get('firstname', '')} {user.get('lastname', '')}")
-        res.say(f"  メール: {user.get('email', '不明')}")
-        res.say(f"  ユーザーID: {user.get('userid', '不明')}")
+        res.say(tr("  ユーザー: {0} {1}", "  User: {0} {1}").format(user.get('firstname', ''), user.get('lastname', '')))
+        res.say(tr("  メール: {0}", "  Email: {0}").format(user.get('email', tr("不明", "Unknown"))))
+        res.say(tr("  ユーザーID: {0}", "  User ID: {0}").format(user.get('userid', tr("不明", "Unknown"))))
         if active_team_name:
-            res.say(f"  現在のチーム: {active_team_name} (id={active_team_id})")
+            res.say(tr("  現在のチーム: {0} (id={1})", "  Current team: {0} (id={1})").format(active_team_name, active_team_id))
         elif active_team_id:
-            res.say(f"  現在のチーム: id={active_team_id}")
+            res.say(tr("  現在のチーム: id={0}", "  Current team: id={0}").format(active_team_id))
 
         # 所属チーム一覧
         if teams:
             other_teams = [t.get("name", "?") for t in teams if t.get("id") != active_team_id]
             if other_teams:
-                res.say(f"  その他の所属チーム: {', '.join(other_teams)}")
+                res.say(tr("  その他の所属チーム: {0}", "  Other teams: {0}").format(', '.join(other_teams)))
         res.say()
     return res
 
@@ -2253,7 +2401,7 @@ def run_new(args, echo=None) -> CommandResult:
     config = load_config(config_path)
     if getattr(args, "list_targets", False):
         if not getattr(args, "json", False):
-            raise ValueError("--list-targets には --json を指定してください")
+            raise ValueError(tr("--list-targets には --json を指定してください", "--list-targets requires --json."))
         targets = []
         for target in config.targets:
             profile = profile_for_target(config, target)
@@ -2262,7 +2410,7 @@ def run_new(args, echo=None) -> CommandResult:
                             "profile": profile.name if profile else "default", "entity": target.entity})
         return CommandResult(data={"targets": targets})
     if getattr(args, "json", False) and args.target and sum(_matches_target(t, args.target) for t in config.targets) != 1:
-        raise ValueError("文書の作成先を一意に指定してください")
+        raise ValueError(tr("文書の作成先を一意に指定してください", "Select a single target for the new document."))
     client = _direct_client(config, args.target)
     dry_run = getattr(args, "dry_run", False)
     res = CommandResult(echo=echo)
@@ -2271,14 +2419,14 @@ def run_new(args, echo=None) -> CommandResult:
         templates = client._req("GET", "/api/v2/experiments_templates").json()
         res.data["templates"] = [{"id": t.get("id"), "title": t.get("title")} for t in templates]
         if not templates:
-            res.say("  テンプレートがありません")
+            res.say(tr("  テンプレートがありません", "  No templates found"))
             return res
         for t in templates:
-            res.say(f"  #{t.get('id', '?')}: {t.get('title', '無題')}")
+            res.say("  #{0}: {1}".format(t.get('id', '?'), t.get('title', tr("無題", "Untitled"))))
         return res
 
     if not args.template_id:
-        return res.fail("エラー: --template-id を指定してください（一覧は esync new --list で確認）")
+        return res.fail(tr("エラー: --template-id を指定してください（一覧は esync new --list で確認）", "Error: Specify --template-id. Run esync new --list to see available templates."))
 
     template = client._req("GET", f"/api/v2/experiments_templates/{args.template_id}").json()
     title = args.title or template.get("title", "untitled")
@@ -2309,7 +2457,8 @@ def run_new(args, echo=None) -> CommandResult:
         safe_path(root, relative.as_posix())
         if (not _matches_relative_glob(relative, selected.pattern) or syncer.is_displaced_path(syncer.docs_dir / relative)
                 or outpath.name in syncer._load_excluded()):
-            return res.fail(f"{relative} は {selected.docs_dir} の同期対象外です。ファイル名・配置を {selected.pattern} に合わせてください")
+            return res.fail(tr("{0} は {1} の同期対象外です。ファイル名・配置を {2} に合わせてください",
+                               "{0} is outside the sync scope of {1}. Check that its filename and location match {2}.").format(relative, selected.docs_dir, selected.pattern))
     creating = not outpath.exists()
     if creating or args.force:
         destination = outpath.resolve()
@@ -2322,7 +2471,8 @@ def run_new(args, echo=None) -> CommandResult:
                 continue
             syncer = _make_syncer(None, owner, project_root)
             if any(p.name == destination.name and p.resolve() != destination for p in syncer.collect_files()):
-                return res.fail(f"同じターゲットに同名文書があります: {destination.name}")
+                return res.fail(tr("同じターゲットに同名文書があります: {0}",
+                                   "A document with the same name already exists in this target: {0}").format(destination.name))
             if not creating:
                 continue
             # 旧共通マッピングは docs_dir 直下のファイルが現れた時点で有効になる。
@@ -2331,20 +2481,22 @@ def run_new(args, echo=None) -> CommandResult:
             profile = profile_for_target(config, owner)
             base_url = (profile.url if profile else config.url).rstrip("/")
             if outpath.name in mapping or outpath.name in syncer._pending() or syncer._receipt_path(outpath.name, base_url=base_url).exists():
-                return res.fail(f"既存の記事との紐付けまたは作成記録があります: {outpath.name}")
+                return res.fail(tr("既存の記事との紐付けまたは作成記録があります: {0}",
+                                   "This document already has an entry association or creation record: {0}").format(outpath.name))
     res.data.update(path=str(outpath), title=title, template_id=args.template_id,
                     template_title=template.get("title", ""), dry_run=dry_run, created=False)
 
     if outpath.exists() and not args.force:
-        return res.fail(f"エラー: {outpath} は既に存在します（--force で上書き）")
+        return res.fail(tr("エラー: {0} は既に存在します（--force で上書き）",
+                           "Error: {0} already exists. Use --force to overwrite.").format(outpath))
 
     if dry_run:
-        res.say(f"  {outpath} を作成予定（テンプレート #{args.template_id}: {template.get('title', '')}）")
+        res.say(tr("  {0} を作成予定（テンプレート #{1}: {2}）", "  Would create {0} (template #{1}: {2})").format(outpath, args.template_id, template.get('title', '')))
         return res
     outpath.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(outpath, f"# {title}\n\n{body_md}\n", exclusive=not args.force)
     res.data["created"] = True
-    res.say(f"  ✅ {outpath} を作成しました（テンプレート #{args.template_id}: {template.get('title', '')}）")
+    res.say(tr("  ✅ {0} を作成しました（テンプレート #{1}: {2}）", "  ✅ Created {0} (template #{1}: {2})").format(outpath, args.template_id, template.get('title', '')))
     return res
 
 
@@ -2365,20 +2517,21 @@ def run_list(args, echo=None) -> CommandResult:
         entities = client._req("GET", "/api/v2/items", params={"limit": limit}).json()
     else:
         entities = client._req("GET", "/api/v2/experiments", params={"limit": limit}).json()
-    label = "実験ノート" if entity_type == "experiments" else "リソース"
+    label = tr("実験ノート", "Experiments") if entity_type == "experiments" else tr("リソース", "Resources")
     res = CommandResult(data={"entity": entity_type, "results": [
         {"id": e.get("id"), "title": e.get("title"), "status": e.get("status_title") or None} for e in entities]},
         echo=echo)
     if not entities:
-        res.say(f"  {label}がありません")
+        res.say(tr("  {0}がありません", "  No entries found ({0})").format(label))
         return res
     for e in entities:
-        title = e.get("title", "無題")
+        title = e.get("title", tr("無題", "Untitled"))
         eid = e.get("id", "?")
         status = e.get("status_title", "")
         suffix = f" [{status}]" if status else ""
         res.say(f"  #{eid}: {title}{suffix}")
-    res.say(f"\n  {label} {len(entities)} 件表示（--limit で件数変更可）")
+    res.say(tr("\n  {0} {1} 件表示（--limit で件数変更可）",
+               "\n  {0} shown: {1} (use --limit to change the count)").format(label, len(entities)))
     return res
 
 
@@ -2443,7 +2596,7 @@ def cmd_search(args):
 def _select_target(config, name):
     targets = [t for t in config.targets if _matches_target(t, name)]
     if len(targets) != 1:
-        raise ValueError("ターゲットを一意に選べません。--target を指定してください")
+        raise ValueError(tr("ターゲットを一意に選べません。--target を指定してください", "Cannot select a unique target. Specify --target."))
     return targets[0]
 
 
@@ -2456,23 +2609,24 @@ def run_link(args, echo=None) -> CommandResult:
     config = load_config(config_path)
     target = _select_target(config, args.target)
     if not args.file or (not getattr(args, "new", False) and (args.entity_id is None or args.entity_id <= 0)):
-        raise ValueError("正のIDと --file を指定してください")
+        raise ValueError(tr("正のIDと --file を指定してください", "Specify a positive ID and --file."))
     syncer = _make_syncer(_make_client_for_target(config, target), target, config_path.parent)
     syncer.link_syncers = _link_syncers(config, config_path.parent)
     path = safe_path(syncer.docs_dir, args.file)
     if syncer.is_displaced_path(path):
-        raise ValueError("本文の退避場所は指定できません")
+        raise ValueError(tr("本文の退避場所は指定できません", "Cannot use a displaced document location."))
     res.data.update(path=str(path), entity=target.entity, entity_id=args.entity_id, new=getattr(args, "new", False))
     filename = path.name
     if not path.is_file():
-        raise ValueError(f"ローカル文書が見つかりません: {path}")
+        raise ValueError(tr("ローカル文書が見つかりません: {0}", "Local document not found: {0}").format(path))
     mapping = syncer._load_mapping(migrate=False)
     if (filename in mapping and mapping[filename] != args.entity_id) or any(eid == args.entity_id and name != filename for name, eid in mapping.items()):
-        raise ValueError("既存の紐付けと衝突しています。rmで解除してからlinkしてください")
+        raise ValueError(tr("既存の紐付けと衝突しています。rmで解除してからlinkしてください", "Conflicting entry association. Run esync rm to untrack the document before linking it."))
     if getattr(args, "new", False):
         if args.entity_id is not None or filename in mapping:
-            raise ValueError("--new はID未指定かつ未追跡の文書にのみ使用できます")
-        res.say(f"  {filename}: リモートに対応記事がないことを確認済みとして、新規作成を再開します")
+            raise ValueError(tr("--new はID未指定かつ未追跡の文書にのみ使用できます", "Use --new only with an untracked document and no ID."))
+        res.say(tr("  {0}: リモートに対応記事がないことを確認済みとして、新規作成を再開します",
+                   "  {0}: Resuming creation on the assumption that no matching remote entry exists.").format(filename))
         if not dry_run:
             with local_transaction(config_path.parent, [syncer.hash_dir], "link --new:新規追跡"):
                 write_json(syncer.hash_dir / "excluded.json", sorted(syncer._load_excluded() - {filename}))
@@ -2483,7 +2637,7 @@ def run_link(args, echo=None) -> CommandResult:
         return res
     data = syncer._get_entity(args.entity_id)
     uploads = syncer.client.list_uploads(target.entity, args.entity_id)
-    res.say(f"  {path} → #{args.entity_id} {'紐付け予定' if dry_run else '追跡再開'}")
+    res.say("  {0} → #{1} {2}".format(path, args.entity_id, tr("紐付け予定", "would link") if dry_run else tr("追跡再開", "tracking resumed")))
     if dry_run:
         return res
     mapping[filename] = args.entity_id
@@ -2518,7 +2672,7 @@ def run_mv(args, echo=None) -> CommandResult:
     try:
         _expectations(args)
     except ValueError as e:
-        return res.fail(f"エラー: {e}", 2)
+        return res.fail(tr("エラー: {0}", "Error: {0}").format(e), 2)
     config_path = Path(args.config).resolve()
     config = load_config(config_path)
     old_path, new_path = Path(args.old).absolute(), Path(args.new).absolute()
@@ -2535,27 +2689,28 @@ def run_mv(args, echo=None) -> CommandResult:
         safe_path(syncer.docs_dir, old_rel)
         safe_path(syncer.docs_dir, new_rel)
         if syncer.is_displaced_path(new_path) or syncer.is_displaced_path(old_path):
-            raise ValueError("本文の退避場所は指定できません")
+            raise ValueError(tr("本文の退避場所は指定できません", "Cannot use a displaced document location."))
         mapping = syncer._load_mapping(migrate=False)
         if old_path.name in mapping:
             matches.append((syncer, mapping))
     if len(matches) != 1:
-        raise ValueError("移動元を一意に選べません。同じターゲット内のパスを指定してください")
+        raise ValueError(tr("移動元を一意に選べません。同じターゲット内のパスを指定してください", "Cannot identify a unique source. Specify paths within the same target."))
     syncer, mapping = matches[0]
     if new_path.suffix != ".md" or not new_path.match(syncer.target.pattern):
-        raise ValueError("移動先が同期対象のMarkdownパターンと一致しません")
+        raise ValueError(tr("移動先が同期対象のMarkdownパターンと一致しません", "The destination does not match the configured Markdown pattern."))
     if old_path == new_path or (old_path.exists() and new_path.exists()):
-        raise ValueError("移動先が既に存在します")
+        raise ValueError(tr("移動先が既に存在します", "The destination already exists."))
     if not old_path.is_file() and not new_path.is_file():
-        raise ValueError("移動元も移動先も存在しません")
+        raise ValueError(tr("移動元も移動先も存在しません", "Neither the source nor the destination exists."))
     if new_path.name != old_path.name and (new_path.name in mapping or new_path.name in syncer._load_excluded()):
-        raise ValueError("移動先に追跡・除外情報があります")
+        raise ValueError(tr("移動先に追跡・除外情報があります", "The destination already has tracking or exclusion records."))
     if syncer._pending():
-        raise ValueError("未完了の同期を解決してからmvしてください")
+        raise ValueError(tr("未完了の同期を解決してからmvしてください", "Resolve the incomplete sync before running esync mv."))
     problem = _article_mismatch(config, syncer.target, mapping[old_path.name], args)
     if problem:
-        return res.fail(f"エラー: {old_path.name} の{problem}", 2)
-    res.say(f"  {old_path} → {new_path}（リモートタイトルは次回pushで更新）")
+        return res.fail(tr("エラー: {0} の{1}", "Error: {0}: {1}").format(old_path.name, problem), 2)
+    res.say(tr("  {0} → {1}（リモートタイトルは次回pushで更新）",
+               "  {0} → {1} (the remote title will be updated on the next push)").format(old_path, new_path))
     res.data.update(old=str(old_path), new=str(new_path), entity_id=mapping[old_path.name])
     if args.dry_run:
         return res
@@ -2572,6 +2727,21 @@ def cmd_mv(args):
     return run_mv(args, echo=cli_echo).exit_code
 
 
+def _backup_reason(reason):
+    # Backup manifests can outlive the selected locale and the installed CLI.
+    labels = {
+        "link --new:新規追跡": "link --new: start tracking",
+        "link:追跡再開": "link: resume tracking",
+        "mv:文書の移動": "mv: move document",
+        "rm:追跡解除": "rm: stop tracking",
+        "pull:文書間リンクの更新": "pull: update document links",
+        "旧紐付けの移行": "Migrate legacy associations",
+        "自動リネームの紐付け変更": "Update associations after a rename",
+        "強制push前のリモート本文": "Remote body before forced push",
+    }
+    return tr(reason, labels.get(reason, reason))
+
+
 @returns_partial_result
 def run_backup(args, echo=None) -> CommandResult:
     root = Path(args.config).resolve().parent
@@ -2579,7 +2749,7 @@ def run_backup(args, echo=None) -> CommandResult:
     for path in sorted((root / BACKUPS).glob("*/manifest.json")):
         manifest = json.loads(path.read_text(encoding="utf-8"))
         res.data["backups"].append({"id": manifest["id"], "reason": manifest["reason"]})
-        res.say(f"  {manifest['id']}  {manifest['reason']}")
+        res.say(f"  {manifest['id']}  {_backup_reason(manifest['reason'])}")
     return res
 
 
@@ -2605,7 +2775,7 @@ def _compile_regexes(expressions):
         try:
             regexes.append(re.compile(expression))
         except re.error as exc:
-            raise ValueError(f"正規表現が不正です: {expression}: {exc}") from exc
+            raise ValueError(tr("正規表現が不正です: {0}: {1}", "Invalid regular expression: {0}: {1}").format(expression, exc)) from exc
     return regexes
 
 
@@ -2653,15 +2823,16 @@ def _select_documents(targets_and_syncers, files, regexes):
         matches = _path_selector(kind, value)
         hits = [(index, path, excluded) for index, path, excluded in candidates if matches(path)]
         if not hits:
-            raise ValueError(f"同期対象の文書が見つかりません: {label}")
+            raise ValueError(tr("同期対象の文書が見つかりません: {0}", "No matching document to sync: {0}").format(label))
         if kind == "file" and Path(value).resolve().is_file():
             excluded_hits = [path for index, path, excluded in hits if excluded]
             if excluded_hits:
-                raise ValueError(f"rm で同期対象から除外された文書です: {excluded_hits[0]}"
-                                 f"（再開するには esync link で紐付けてください）")
+                raise ValueError(tr("rm で同期対象から除外された文書です: {0}（再開するには esync link で紐付けてください）",
+                                    "This document was excluded by esync rm: {0}. Use esync link to resume tracking.").format(excluded_hits[0]))
         hits = [(index, path) for index, path, excluded in hits if not excluded]
         if not hits:
-            raise ValueError(f"同期対象の文書が見つかりません（rm で除外済み）: {label}")
+            raise ValueError(tr("同期対象の文書が見つかりません（rm で除外済み）: {0}",
+                                "No matching document to sync (excluded by esync rm): {0}").format(label))
         for index, path in hits:
             selected.setdefault(index, set()).add(path.name)
     return selected
@@ -2673,24 +2844,24 @@ def run_rm(args, echo=None) -> CommandResult:
     """継続的に追跡解除する。文書は既定で保持し、--local 指定時に削除する。"""
     res = CommandResult(data={"dry_run": args.dry_run, "local": args.local, "documents": []}, echo=echo)
     def fail(message):
-        return res.fail(f"エラー: {message}")
+        return res.fail(tr("エラー: {0}", "Error: {0}").format(message))
 
     if args.id and not args.entity:
-        return fail("--id 指定時は --entity も指定してください")
+        return fail(tr("--id 指定時は --entity も指定してください", "--id requires --entity."))
     if args.entity and not args.id:
-        return fail("--entity は --id と一緒に指定してください")
+        return fail(tr("--entity は --id と一緒に指定してください", "Use --entity with --id."))
     try:
         regexes = _compile_regexes(getattr(args, "regex", None))
     except ValueError as exc:
         return fail(str(exc))
     if not args.files and not args.id and not regexes:
-        return fail("ファイル・ディレクトリ・パターン、--regex、または --id と --entity を指定してください")
+        return fail(tr("ファイル・ディレクトリ・パターン、--regex、または --id と --entity を指定してください", "Specify a file, directory, pattern, --regex, or --id with --entity."))
 
     config_path = Path(args.config).resolve()
     config = load_config(config_path)
     targets = [t for t in config.targets if _matches_target(t, args.target)]
     if not targets:
-        return fail(f"ターゲット '{args.target}' が見つかりません")
+        return fail(tr("ターゲット '{0}' が見つかりません", "Target '{0}' not found.").format(args.target))
     states = []
     for target in targets:
         syncer = _make_syncer(None, target, config_path.parent)
@@ -2720,12 +2891,14 @@ def run_rm(args, echo=None) -> CommandResult:
                     matching_paths = paths if mapping.get(name) == value else []
                 if matching_paths:
                     if len(paths) > 1:
-                        return fail(f"同名ファイルが複数あり追跡情報を特定できません: {name}")
+                        return fail(tr("同名ファイルが複数あり追跡情報を特定できません: {0}",
+                                       "Cannot determine tracking information for duplicate filename: {0}").format(name))
                     matches.append((index, name, matching_paths[0]))
         if not matches:
-            return fail(f"追跡対象が見つかりません: {value}")
+            return fail(tr("追跡対象が見つかりません: {0}", "No tracked document found: {0}").format(value))
         if len({index for index, name, path in matches}) > 1:
-            return fail(f"対象が複数のターゲットに存在します: {value}（--target で絞り込んでください）")
+            return fail(tr("対象が複数のターゲットに存在します: {0}（--target で絞り込んでください）",
+                           "Multiple targets match {0}. Narrow the selection using --target.").format(value))
         for index, name, path in matches:
             states[index][3][name] = path
 
@@ -2736,14 +2909,13 @@ def run_rm(args, echo=None) -> CommandResult:
             for name in selected:
                 path = selected[name]
                 if path.is_symlink() or (path.exists() and not path.is_file()):
-                    return fail(f"通常ファイルではありません: {path}")
+                    return fail(tr("通常ファイルではありません: {0}", "Not a regular file: {0}").format(path))
 
     for syncer, mapping, excluded, selected in states:
         if not selected:
             continue
         if any(name in mapping for name in selected):
-            res.say("  注意: 解除する文書への相対リンクは、今後の push でリモート URL に変換されなくなります。"
-                  "参照元のリンクを eLabFTW の文書 URL に変更してください。")
+            res.say(tr("  注意: 解除する文書への相対リンクは、今後の push でリモート URL に変換されなくなります。参照元のリンクを eLabFTW の文書 URL に変更してください。", "  Note: Relative links to untracked documents will no longer be converted to remote URLs on push. Replace them with the corresponding eLabFTW entry URLs."))
         needs_change = any(name in mapping or name not in excluded or (args.local and path.exists()) for name, path in selected.items())
         documents = [{"path": str(path), "entity_id": mapping.get(name), "entity": syncer.entity,
                       "tracking": "would_untrack" if args.dry_run else "unconfirmed"}
@@ -2764,11 +2936,11 @@ def run_rm(args, echo=None) -> CommandResult:
                 if args.local:
                     doc["file_absent"] = True
         for name in sorted(selected):
-            action = "追跡解除予定" if args.dry_run else "追跡解除しました"
+            action = tr("追跡解除予定", "Would stop tracking") if args.dry_run else tr("追跡解除しました", "Stopped tracking")
             res.say(f"  {action}: {selected[name]}")
             if args.local:
                 path = selected[name]
-                action = "ファイル削除予定" if args.dry_run else "ファイル削除済み"
+                action = tr("ファイル削除予定", "Would delete local file") if args.dry_run else tr("ファイル削除済み", "Local file deleted")
                 res.say(f"  {action}: {path}")
     return res
 
@@ -2802,20 +2974,21 @@ def run_verify(args, echo=None) -> CommandResult:
             mapping = syncer._load_mapping(migrate=False) or {}
             if not mapping:
                 res.data["unsynced_targets"].append(target.title or target.docs_dir)
-                res.say(f"  [{target.docs_dir}] マッピングなし（未同期）")
+                res.say(tr("  [{0}] マッピングなし（未同期）", "  [{0}] No tracked documents (not yet synced)").format(target.docs_dir))
                 continue
             for filename, eid in mapping.items():
                 filepath = project_root / target.docs_dir / filename
                 if not filepath.exists():
-                    record(target, filename, eid, "ローカルファイルが見つかりません")
-                    res.say(f"  ⚠ {filename}: ローカルファイルが見つかりません（リモート #{eid}）")
+                    record(target, filename, eid, tr("ローカルファイルが見つかりません", "Local file not found"))
+                    res.say(tr("  ⚠ {0}: ローカルファイルが見つかりません（リモート #{1}）",
+                               "  ⚠ {0}: Local file not found (remote #{1})").format(filename, eid))
                     issues += 1
                 else:
                     try:
                         client.get_entity(target.entity, eid)
                     except Exception:
-                        record(target, filename, eid, "リモートにアクセスできません")
-                        res.say(f"  ⚠ {filename}: リモート #{eid} にアクセスできません")
+                        record(target, filename, eid, tr("リモートにアクセスできません", "Cannot access remote entry"))
+                        res.say(tr("  ⚠ {0}: リモート #{1} にアクセスできません", "  ⚠ {0}: Cannot access remote entry #{1}").format(filename, eid))
                         issues += 1
                     else:
                         record(target, filename, eid)
@@ -2824,22 +2997,23 @@ def run_verify(args, echo=None) -> CommandResult:
             eid = syncer.read_item_id()
             if not eid:
                 res.data["unsynced_targets"].append(target.title or target.docs_dir)
-                res.say(f"  [{target.title}] 未同期")
+                res.say(tr("  [{0}] 未同期", "  [{0}] Not yet synced").format(target.title))
                 continue
             try:
                 client.get_entity(target.entity, eid)
                 record(target, None, eid)
                 res.say(f"  ✓ [{target.title}] ↔ #{eid}")
             except Exception:
-                record(target, None, eid, "リモートにアクセスできません")
-                res.say(f"  ⚠ [{target.title}]: リモート #{eid} にアクセスできません")
+                record(target, None, eid, tr("リモートにアクセスできません", "Cannot access remote entry"))
+                res.say(tr("  ⚠ [{0}]: リモート #{1} にアクセスできません", "  ⚠ [{0}]: Cannot access remote entry #{1}").format(target.title, eid))
                 issues += 1
 
     res.data["issues"] = issues
     if issues:
-        res.say(f"\n  {issues} 件の問題が見つかりました")
+        res.say(tr("\n  {0} 件の問題が見つかりました", "\n  Issues found: {0}").format(issues))
     else:
-        res.say(f"\n  ✅ 接続チェックに問題はありません（内容の一致は esync status で確認）")
+        res.say(tr("\n  ✅ 接続チェックに問題はありません（内容の一致は esync status で確認）",
+                   "\n  ✅ All connection checks passed. Use esync status to check for content changes."))
     return res
 
 
@@ -2854,7 +3028,7 @@ def run_profile_list(args, echo=None) -> CommandResult:
     config_path = Path(args.config)
     res = CommandResult(data={"profiles": []}, echo=echo)
     if not config_path.exists():
-        res.say("  設定ファイルがありません")
+        res.say(tr("  設定ファイルがありません", "  No configuration file found"))
         return res
     raw = yaml.safe_load(_read_yaml_text(config_path)) or {}
     profiles = raw.get("profiles", {})
@@ -2863,27 +3037,27 @@ def run_profile_list(args, echo=None) -> CommandResult:
     if "default" not in profiles and elab.get("url"):
         profiles["default"] = elab
     if not profiles:
-        res.say("  プロファイルがありません")
+        res.say(tr("  プロファイルがありません", "  No profiles found"))
         return res
     for name, pdata in profiles.items():
         # URL の認証情報は表示しない。形が不正な URL は値ごと伏せる（どこまでが認証情報か判断できないため）。
         raw_url = pdata.get("url")
-        url = public_url(raw_url) if raw_url and _valid_server_url(raw_url) else ("（不正な URL）" if raw_url else "?")
+        url = public_url(raw_url) if raw_url and _valid_server_url(raw_url) else (tr("（不正な URL）", "(invalid URL)") if raw_url else "?")
         has_api_key = bool(pdata.get("api_key"))
         has_key = "✓" if has_api_key else "✗"
         try:
             env_name = _parse_api_key_env(pdata, name)
         except ValueError:
             has_api_key = False
-            has_key = "api_key_env が環境変数の名前ではありません ✗"
+            has_key = tr("api_key_env が環境変数の名前ではありません ✗", "Invalid environment variable name in api_key_env ✗")
         else:
             if env_name:
                 has_api_key = bool(os.getenv(env_name, "").strip())
-                has_key = f"環境変数 {env_name} " + ("✓" if has_api_key else "✗（未設定）")
+                has_key = tr("環境変数 {0} ", "Environment variable {0} ").format(env_name) + ("✓" if has_api_key else tr("✗（未設定）", "✗ (unset)"))
         res.data["profiles"].append({"name": name, "url": url if raw_url else None, "has_api_key": has_api_key,
                                      "verify_ssl": pdata.get("verify_ssl", True)})
-        ssl = "SSL検証あり" if pdata.get("verify_ssl", True) else "SSL検証なし"
-        res.say(f"  {name}: {url} (API キー: {has_key}, {ssl})")
+        ssl = tr("SSL検証あり", "TLS verification enabled") if pdata.get("verify_ssl", True) else tr("SSL検証なし", "TLS verification disabled")
+        res.say(tr("  {0}: {1} (API キー: {2}, {3})", "  {0}: {1} (API key: {2}, {3})").format(name, url, has_key, ssl))
     return res
 
 
@@ -2899,20 +3073,20 @@ def cmd_profile(args):
         url = args.url
         if not _valid_server_url(url):
             # 不正な URL を保存すると、設定を検証するコマンド（push・pull など）が失敗する。値は表示しない。
-            print("エラー: --url が不正です。https://elab.example.com のように、http:// または https:// から始まる URL を指定してください",
+            print(tr("エラー: --url が不正です。https://elab.example.com のように、http:// または https:// から始まる URL を指定してください", "Error: Invalid --url. Enter an http:// or https:// URL, such as https://elab.example.com."),
                   file=sys.stderr)
             sys.exit(2)
         api_key = args.api_key or ""
         raw_key_env = getattr(args, "api_key_env", None)
         if raw_key_env is not None and not raw_key_env.strip():
-            print("エラー: --api-key-env が空です。環境変数の名前を指定してください", file=sys.stderr)
+            print(tr("エラー: --api-key-env が空です。環境変数の名前を指定してください", "Error: --api-key-env is empty. Specify an environment variable name."), file=sys.stderr)
             sys.exit(2)
         api_key_env = (raw_key_env or "").strip()
         if api_key_env and api_key:
-            print("エラー: --api-key と --api-key-env は同時に指定できません", file=sys.stderr)
+            print(tr("エラー: --api-key と --api-key-env は同時に指定できません", "Error: Use either --api-key or --api-key-env."), file=sys.stderr)
             sys.exit(2)
         if api_key_env and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", api_key_env):
-            print("エラー: --api-key-env には環境変数の名前を指定してください（キーの値は指定しないでください）", file=sys.stderr)
+            print(tr("エラー: --api-key-env には環境変数の名前を指定してください（キーの値は指定しないでください）", "Error: --api-key-env expects an environment variable name. Do not enter the API key itself."), file=sys.stderr)
             sys.exit(2)
         verify_ssl = not args.no_verify
 
@@ -2922,9 +3096,10 @@ def cmd_profile(args):
 
         profiles = raw.setdefault("profiles", {})
         if name in profiles:
-            ans = input(f"  プロファイル '{name}' は既に存在します。上書きしますか？ [y/N]: ").strip().lower()
+            ans = input(tr("  プロファイル '{0}' は既に存在します。上書きしますか？ [y/N]: ",
+                           "  Profile '{0}' already exists. Overwrite it? [y/N]: ").format(name)).strip().lower()
             if ans != "y":
-                print("  中止しました")
+                print(tr("  中止しました", "  Cancelled"))
                 return
 
         if api_key_env:
@@ -2934,36 +3109,38 @@ def cmd_profile(args):
 
         content = yaml.dump(raw, default_flow_style=False, allow_unicode=True)
         atomic_write(config_path, content)
-        print(f"  ✅ プロファイル '{name}' を追加しました")
+        print(tr("  ✅ プロファイル '{0}' を追加しました", "  ✅ Added profile '{0}'").format(name))
         if api_key_env:
-            print(f"     環境変数 {api_key_env} に API キーを設定してください")
+            print(tr("     環境変数 {0} に API キーを設定してください",
+                     "     Set the API key in the {0} environment variable.").format(api_key_env))
         elif not api_key:
-            print(f"     API キーを設定してください: .elab-sync.yaml の profiles.{name}.api_key")
+            print(tr("     API キーを設定してください: .elab-sync.yaml の profiles.{0}.api_key",
+                     "     Set profiles.{0}.api_key in .elab-sync.yaml.").format(name))
 
     elif args.profile_action == "remove":
         name = args.profile_name
         if not config_path.exists():
-            print("  設定ファイルがありません")
+            print(tr("  設定ファイルがありません", "  No configuration file found"))
             return
         raw = yaml.safe_load(_read_yaml_text(config_path)) or {}
         profiles = raw.get("profiles", {})
         if name not in profiles:
-            print(f"  プロファイル '{name}' が見つかりません")
+            print(tr("  プロファイル '{0}' が見つかりません", "  Profile '{0}' not found.").format(name))
             return
         # 使用中チェック
         using_targets = [t.get("docs_dir", "?") for t in raw.get("targets", []) if t.get("profile") == name]
         if using_targets:
-            print(f"  ⚠ プロファイル '{name}' は以下のターゲットで使用中です:")
+            print(tr("  ⚠ プロファイル '{0}' は以下のターゲットで使用中です:", "  ⚠ Profile '{0}' is used by these targets:").format(name))
             for d in using_targets:
                 print(f"    - {d}")
-            ans = input("  削除しますか？ [y/N]: ").strip().lower()
+            ans = input(tr("  削除しますか？ [y/N]: ", "  Delete it? [y/N]: ")).strip().lower()
             if ans != "y":
-                print("  中止しました")
+                print(tr("  中止しました", "  Cancelled"))
                 return
         del profiles[name]
         content = yaml.dump(raw, default_flow_style=False, allow_unicode=True)
         atomic_write(config_path, content)
-        print(f"  ✅ プロファイル '{name}' を削除しました")
+        print(tr("  ✅ プロファイル '{0}' を削除しました", "  ✅ Removed profile '{0}'").format(name))
 
 
 @returns_partial_result
@@ -2991,7 +3168,7 @@ def run_entity_status(args, echo=None, confirm=None) -> CommandResult:
         ids = _get_entity_ids(client, syncer, target, target_id, migrate=not dry_run)
         if not ids:
             res.data["unsynced_targets"].append(target.title or target.docs_dir)
-            res.say(f"  [{target.title or target.docs_dir}] 同期済みエンティティなし")
+            res.say(tr("  [{0}] 同期済みエンティティなし", "  [{0}] No synced entries").format(target.title or target.docs_dir))
             continue
         label = target.title or target.docs_dir
         all_ids.extend((client, label, eid, etype) for eid, etype in ids)
@@ -3007,45 +3184,49 @@ def run_entity_status(args, echo=None, confirm=None) -> CommandResult:
     if args.status_action == "show":
         for client, label, eid, etype in all_ids:
             entity = client.get_entity(etype, eid)
-            status_name = entity.get("status_title") or entity.get("status", {}).get("title", "不明")
-            entry(client, label, eid, etype, status=status_name)
-            res.say(f"  [{label}] {_entity_label(etype)} #{eid}: {status_name}")
+            status = entity.get("status")
+            name = entity.get("status_title") or (status.get("title") if isinstance(status, dict) else None)
+            entry(client, label, eid, etype, status=name or "不明")
+            display_name = name or tr("不明", "Unknown")
+            res.say(f"  [{label}] {_entity_label(etype)} #{eid}: {display_name}")
     elif args.status_action == "set":
         try:
             status_id = int(args.status_id)
         except ValueError:
-            raise ValueError(f"ステータス ID は数値で指定してください: {args.status_id}") from None
+            raise ValueError(tr("ステータス ID は数値で指定してください: {0}", "Status ID must be a number: {0}").format(args.status_id)) from None
         res.data["status_id"] = status_id
         if dry_run:
             for client, label, eid, etype in all_ids:
                 entity = client.get_entity(etype, eid)
                 current = entity.get("status")
                 current = current.get("id") if isinstance(current, dict) else current
-                name = entity.get("status_title") or "不明"
+                title = entity.get("status_title")
+                name = title or tr("不明", "Unknown")
                 head = f"  [{label}] {_entity_label(etype)} #{eid}"
                 if current is not None and str(current) == str(status_id):
-                    entry(client, label, eid, etype, current=name, result="already")
-                    res.say(f"{head}: すでにステータス #{status_id}（{name}）です")
+                    entry(client, label, eid, etype, current=title or "不明", result="already")
+                    res.say(tr("{0}: すでにステータス #{1}（{2}）です", "{0}: Status is already #{1} ({2})").format(head, status_id, name))
                 else:
-                    entry(client, label, eid, etype, current=name, result="would_change")
-                    res.say(f"{head}: ステータスを {name} から #{status_id} に変更予定（{public_url(client.base_url)}）")
+                    entry(client, label, eid, etype, current=title or "不明", result="would_change")
+                    res.say(tr("{0}: ステータスを {1} から #{2} に変更予定（{3}）",
+                               "{0}: Would change status from {1} to #{2} ({3})").format(head, name, status_id, public_url(client.base_url)))
             return res
         if len(all_ids) > 1 and not getattr(args, "id", None):
-            res.say(f"  対象: {len(all_ids)} 件のエンティティ")
+            res.say(tr("  対象: {0} 件のエンティティ", "  Entries to update: {0}").format(len(all_ids)))
             for client, label, eid, etype in all_ids:
-                res.say(f"    - [{label}] {_entity_label(etype)} #{eid}（{public_url(client.base_url)}）")
+                res.say(tr("    - [{0}] {1} #{2}（{3}）", "    - [{0}] {1} #{2} ({3})").format(label, _entity_label(etype), eid, public_url(client.base_url)))
             if confirm is None:
-                raise ValueError("複数件のステータス変更には確認が必要です。--id で 1 件に絞ってください")
-            if not confirm("  全て変更しますか？ [y/N]: "):
+                raise ValueError(tr("複数件のステータス変更には確認が必要です。--id で 1 件に絞ってください", "Changing multiple statuses requires confirmation. Use --id to select one entry."))
+            if not confirm(tr("  全て変更しますか？ [y/N]: ", "  Update all entries? [y/N]: ")):
                 res.data["cancelled"] = True
-                res.say("  中断しました")
+                res.say(tr("  中断しました", "  Cancelled"))
                 return res
         for client, label, eid, etype in all_ids:
             # 送信前に記録し、途中で失敗したとき partial_result に result のない件（完了未確認）として残す
             item = entry(client, label, eid, etype)
             client.patch_entity(etype, eid, status=status_id)
             item["result"] = "changed"
-            res.say(f"  [{label}] {_entity_label(etype)} #{eid}: ステータスを変更しました")
+            res.say(tr("  [{0}] {1} #{2}: ステータスを変更しました", "  [{0}] {1} #{2}: Status updated").format(label, _entity_label(etype), eid))
     return res
 
 
@@ -3074,7 +3255,7 @@ def run_category(args, echo=None) -> CommandResult:
         res.data.update(entity=entity_type, categories=[{"id": c["id"], "title": c.get("title")} for c in cats])
         for c in cats:
             res.say(f"  #{c['id']}  {c.get('title', '?')}")
-        res.say("  ※ API キーの現在のチームのカテゴリを表示します。一覧にないカテゴリは、文書のカテゴリを「category show」で確認できます")
+        res.say(tr("  ※ API キーの現在のチームのカテゴリを表示します。一覧にないカテゴリは、文書のカテゴリを「category show」で確認できます", "  Categories are listed for the API key's current team. Run esync category show to check an entry's category if it is missing from the list."))
         return res
 
     entity_type = _normalize_entity(direct_entity)
@@ -3102,7 +3283,7 @@ def _category_show(res, client, entity_type, entity_id):
     elif cat_id:
         res.say(f"  {label}: #{cat_id}")
     else:
-        res.say(f"  {label}: (カテゴリ未設定)")
+        res.say(tr("  {0}: (カテゴリ未設定)", "  {0}: (no category)").format(label))
 
 
 def _category_set(res, client, entity_type, entity_id, category_value, dry_run=False):
@@ -3113,15 +3294,15 @@ def _category_set(res, client, entity_type, entity_id, category_value, dry_run=F
     res.data["category_id"] = cat_id
     if entity.get("category") is not None and int(entity["category"]) == cat_id:
         res.data["result"] = "already"
-        res.say(f"  {label}: すでにカテゴリ #{cat_id} が設定されています")
+        res.say(tr("  {0}: すでにカテゴリ #{1} が設定されています", "  {0}: Category #{1} is already set").format(label, cat_id))
         return
     if dry_run:
         res.data["result"] = "would_set"
-        res.say(f"  {label}: カテゴリを設定予定 (#{cat_id})")
+        res.say(tr("  {0}: カテゴリを設定予定 (#{1})", "  {0}: Would set category #{1}").format(label, cat_id))
         return
     client.patch_entity(entity_type, entity_id, category=cat_id)
     res.data["result"] = "set"
-    res.say(f"  {label}: カテゴリを設定しました (#{cat_id})")
+    res.say(tr("  {0}: カテゴリを設定しました (#{1})", "  {0}: Set category #{1}").format(label, cat_id))
 
 
 def _installed_version():
@@ -3133,221 +3314,366 @@ def _installed_version():
 
 
 def build_parser():
-    # 共通オプション（全サブコマンドで使える）
+    # Keep options supplied before the subcommand intact (e.g. esync -t X push).
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--config", "-c", default=DEFAULT_CONFIG, help="設定ファイルのパス（デフォルト: .elab-sync.yaml）")
-    common.add_argument("--target", "-t", default=None, help="対象ターゲット（title または docs_dir。省略時は全ターゲット。category・list・search・new と tag・relate の --id 指定時は接続先の選択に使い、省略時は既定の接続先）")
-    common.add_argument("--force", "-f", action="store_true", help="変更がなくても強制同期 / pull 時は既存ファイルを上書き")
-    common.add_argument("--dry-run", "-n", action="store_true", help="実行せずに同期内容を確認")
-    common.add_argument("--prune-attachments", action="store_true", help="attachments_dir が存在する場合、attachments_pattern に一致し、同名のローカル添付も本文からの参照もない非画像添付を削除")
-    # サブコマンド側の既定値が `esync -t X push` の -t を上書きしないよう、既定値を持たない複製を使う
     sub_common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
-    sub_common.add_argument("--config", "-c", help="設定ファイルのパス（デフォルト: .elab-sync.yaml）")
-    sub_common.add_argument("--target", "-t", help="対象ターゲット（title または docs_dir。省略時は全ターゲット。category・list・search・new と tag・relate の --id 指定時は接続先の選択に使い、省略時は既定の接続先）")
-    sub_common.add_argument("--force", "-f", action="store_true", help="変更がなくても強制同期 / pull 時は既存ファイルを上書き")
-    sub_common.add_argument("--dry-run", "-n", action="store_true", help="実行せずに同期内容を確認")
-    sub_common.add_argument("--prune-attachments", action="store_true", help="attachments_dir が存在する場合、attachments_pattern に一致し、同名のローカル添付も本文からの参照もない非画像添付を削除")
+    for options in (common, sub_common):
+        options.add_argument("--config", "-c",
+                             help=tr("設定ファイルのパス（デフォルト: .elab-sync.yaml）",
+                                     "Path to the configuration file (default: .elab-sync.yaml)"))
+        options.add_argument("--target", "-t", help=tr(
+            "対象ターゲット（title または docs_dir。省略時は全ターゲット。category・list・search・new と "
+            "tag・relate の --id 指定時は接続先の選択に使い、省略時は既定の接続先）",
+            "Select a target by title or docs_dir. Defaults to all targets. For category, list, search, new "
+            "and tag/relate with --id, selects a connection (default: the default connection)."))
+        options.add_argument("--force", "-f", action="store_true",
+                             help=tr("変更がなくても強制同期 / pull 時は既存ファイルを上書き",
+                                     "Force synchronization even when unchanged. On pull, overwrite local files."))
+        options.add_argument("--dry-run", "-n", action="store_true",
+                             help=tr("実行せずに同期内容を確認", "Preview changes without applying them"))
+        options.add_argument("--prune-attachments", action="store_true", help=tr(
+            "attachments_dir が存在する場合、attachments_pattern に一致し、同名のローカル添付も本文からの参照もない非画像添付を削除",
+            "If attachments_dir exists, delete non-image attachments matching attachments_pattern that have "
+            "neither a local file of the same name nor a reference in the body"))
+    common.set_defaults(config=DEFAULT_CONFIG)
 
     parser = argparse.ArgumentParser(
         prog=Path(sys.argv[0]).stem if Path(sys.argv[0]).stem in ("esync", "elab-doc-sync") else "elab-doc-sync",
-        description="Markdown ドキュメントを eLabFTW に同期する CLI ツール",
-        epilog=HELP_EPILOG,
+        description=tr("Markdown ドキュメントを eLabFTW に同期する CLI ツール", "Synchronize Markdown documents with eLabFTW"),
+        epilog=tr(HELP_EPILOG, HELP_EPILOG_EN),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         parents=[common],
     )
+    parser.add_argument("--lang", choices=("en", "ja", "auto"),
+                        help=tr("表示言語（サブコマンドの前に指定。既定は ESYNC_LANG またはシステム言語）",
+                                "Display language. Use before the subcommand. Defaults to ESYNC_LANG or the system locale."))
     parser.add_argument("--version", "-V", action="version", version=f"%(prog)s {_installed_version()}")
 
     sub = parser.add_subparsers(dest="command")
-    status_parser = sub.add_parser("status", help="同期状態を確認", parents=[sub_common])
-    status_parser.add_argument("--json", action="store_true", help="文書の状態とローカルパスを JSON で出力")
-    push_parser = sub.add_parser("push", help="ローカル → eLabFTW に同期（esync と同じ）", parents=[sub_common])
-    push_parser.add_argument("files", nargs="*", help="同期するファイル・ディレクトリ・glob（カレントディレクトリ基準、複数指定可。省略時は全文書）")
-    push_parser.add_argument("--regex", action="append", help="同期するファイル名に部分一致する正規表現（複数指定可）")
-    push_parser.add_argument("--expect-preview", metavar="TOKEN", help="diff --json で確認した 1 文書だけを送信")
-    push_parser.add_argument("--expect-id", type=int, metavar="ID", help="指定した1文書の紐付けがこの記事 ID と異なる場合は、送信せず終了コード 2（--force と併用できる）")
-    push_parser.add_argument("--expect-server", metavar="URL", help="--expect-id と併用。確認時の接続先（認証情報を除いた URL）と照合する")
+    status_parser = sub.add_parser("status", help=tr("同期状態を確認", "Check synchronization status"), parents=[sub_common])
+    status_parser.add_argument("--json", action="store_true",
+        help=tr("文書の状態とローカルパスを JSON で出力", "Print document states and local paths as JSON"))
+    push_parser = sub.add_parser("push",
+        help=tr("ローカル → eLabFTW に同期（esync と同じ）",
+                "Push local documents to eLabFTW (same as running esync)"), parents=[sub_common])
+    push_parser.add_argument("files", nargs="*",
+        help=tr("同期するファイル・ディレクトリ・glob（カレントディレクトリ基準、複数指定可。省略時は全文書）",
+                "Files, directories or globs to push, relative to the current directory (default: all documents)"))
+    push_parser.add_argument("--regex", action="append",
+        help=tr("同期するファイル名に部分一致する正規表現（複数指定可）", "Match filenames to push by regular expression (repeatable)"))
+    push_parser.add_argument("--expect-preview", metavar="TOKEN",
+        help=tr("diff --json で確認した 1 文書だけを送信", "Push only the single document reviewed with diff --json"))
+    push_parser.add_argument("--expect-id", type=int, metavar="ID",
+        help=tr("指定した1文書の紐付けがこの記事 ID と異なる場合は、送信せず終了コード 2（--force と併用できる）",
+                "Exit with code 2 without pushing if the selected document is not linked to this entry ID (also works with --force)"))
+    push_parser.add_argument("--expect-server", metavar="URL",
+        help=tr("--expect-id と併用。確認時の接続先（認証情報を除いた URL）と照合する",
+                "With --expect-id, check the server URL against the reviewed URL without credentials"))
     push_parser.add_argument("--expect-entity", choices=["items", "experiments", "resources"],
-                             help="--expect-id と併用。確認時の記事の種別と照合する")
-    sub.add_parser("init", help="対話的に設定ファイルを作成", parents=[sub_common])
-    diff_parser = sub.add_parser("diff", help="前回の同期からのローカルと eLabFTW の変更を表示", parents=[sub_common])
-    diff_parser.add_argument("--json", action="store_true", help="送信先、改名予定、差分を JSON で出力")
+                             help=tr("--expect-id と併用。確認時の記事の種別と照合する",
+                                     "With --expect-id, check the entry type against the reviewed type"))
+    sub.add_parser("init", help=tr("対話的に設定ファイルを作成", "Create a configuration file interactively"), parents=[sub_common])
+    diff_parser = sub.add_parser("diff",
+        help=tr("前回の同期からのローカルと eLabFTW の変更を表示",
+                "Show local and eLabFTW changes since the last sync"), parents=[sub_common])
+    diff_parser.add_argument("--json", action="store_true",
+        help=tr("送信先、改名予定、差分を JSON で出力", "Print destinations, pending renames and differences as JSON"))
     diff_parser.add_argument("--bodies", action="store_true",
-                             help="--json と併用。比較した本文（前回の同期またはeLabFTW、ローカル、eLabFTW 側の変更前後）も出力")
-    diff_parser.add_argument("files", nargs="*", help="表示するファイル・ディレクトリ・glob（push と同じ指定。省略時は全文書）")
-    diff_parser.add_argument("--regex", action="append", help="表示するファイル名に部分一致する正規表現（複数指定可）")
-    sub.add_parser("update", help="ツールを最新版に更新")
+                             help=tr("--json と併用。比較した本文（前回の同期またはeLabFTW、ローカル、eLabFTW 側の変更前後）も出力",
+                                     "With --json, include the bodies compared (last sync or eLabFTW, local, and before/after remote changes)"))
+    diff_parser.add_argument("files", nargs="*",
+        help=tr("表示するファイル・ディレクトリ・glob（push と同じ指定。省略時は全文書）",
+                "Files, directories or globs to compare, as for push (default: all documents)"))
+    diff_parser.add_argument("--regex", action="append",
+        help=tr("表示するファイル名に部分一致する正規表現（複数指定可）", "Match filenames to compare by regular expression (repeatable)"))
+    sub.add_parser("update", help=tr("ツールを最新版に更新", "Update the CLI to the latest version"))
 
-    pull_parser = sub.add_parser("pull", help="eLabFTW からエンティティを取得してローカルに保存", parents=[sub_common])
-    pull_parser.add_argument("--id", type=int, action="append", default=None, help="取得するエンティティ ID（複数指定可）")
+    pull_parser = sub.add_parser("pull",
+        help=tr("eLabFTW からエンティティを取得してローカルに保存",
+                "Retrieve entries from eLabFTW and save them locally"), parents=[sub_common])
+    pull_parser.add_argument("--id", type=int, action="append", default=None,
+        help=tr("取得するエンティティ ID（複数指定可）", "Entry ID to retrieve (repeatable)"))
     pull_parser.add_argument("--entity", default=None, choices=["items", "experiments", "resources"],
-                             help="エンティティ種別（resources は items のエイリアス）")
-    pull_parser.add_argument("--dir", default=None, help="保存先ディレクトリ（未指定時は自動振り分け）")
-    pull_parser.add_argument("--auto", action="store_true", help="曖昧な振り分けもスコア最大で自動決定")
+                             help=tr("エンティティ種別（resources は items のエイリアス）", "Entry type (resources is an alias for items)"))
+    pull_parser.add_argument("--dir", default=None,
+        help=tr("保存先ディレクトリ（未指定時は自動振り分け）", "Destination directory (default: automatic routing)"))
+    pull_parser.add_argument("--auto", action="store_true",
+        help=tr("曖昧な振り分けもスコア最大で自動決定", "Select the highest-scoring target if routing is ambiguous"))
     pull_parser.add_argument("files", nargs="*",
-                             help="取り込む追跡中の文書・ディレクトリ・glob（push と同じ指定。省略時は全文書。--id・--dir とは併用不可）")
-    pull_parser.add_argument("--regex", action="append", help="取り込むファイル名に部分一致する正規表現（複数指定可）")
-    pull_parser.add_argument("--json", action="store_true", help="取り込んだ文書のパス・結果・競合の有無を JSON で出力")
-    pull_parser.add_argument("--expect-article-url", help="検索結果の URL と取得先を照合し、追跡済みなら既存ファイルのパスを返す")
-    pull_parser.add_argument("--expect-path", help="確認した Markdown の保存先と照合する")
-    pull_parser.add_argument("--incoming-only", action="store_true", help="取得待ちの文書だけを取り込み、競合は個別の解決に残す")
-    pull_parser.add_argument("--expect-id", type=int, metavar="ID", help="指定した1文書の紐付けがこの記事 ID と異なる場合は、取り込まず終了コード 2")
-    pull_parser.add_argument("--expect-server", metavar="URL", help="--expect-id と併用。確認時の接続先（認証情報を除いた URL）と照合する")
+                             help=tr("取り込む追跡中の文書・ディレクトリ・glob（push と同じ指定。省略時は全文書。--id・--dir とは併用不可）",
+                                     "Tracked documents, directories or globs to pull, as for push (default: all documents). Cannot be used with --id or --dir."))
+    pull_parser.add_argument("--regex", action="append",
+        help=tr("取り込むファイル名に部分一致する正規表現（複数指定可）", "Match filenames to pull by regular expression (repeatable)"))
+    pull_parser.add_argument("--json", action="store_true",
+        help=tr("取り込んだ文書のパス・結果・競合の有無を JSON で出力", "Print paths, results and conflict indicators as JSON"))
+    pull_parser.add_argument("--expect-article-url",
+        help=tr("検索結果の URL と取得先を照合し、追跡済みなら既存ファイルのパスを返す",
+                "Check the destination against the search result URL and return the local path if already tracked"))
+    pull_parser.add_argument("--expect-path",
+        help=tr("確認した Markdown の保存先と照合する", "Check the Markdown destination against the reviewed path"))
+    pull_parser.add_argument("--incoming-only", action="store_true",
+        help=tr("取得待ちの文書だけを取り込み、競合は個別の解決に残す", "Pull only incoming changes and leave conflicts for individual resolution"))
+    pull_parser.add_argument("--expect-id", type=int, metavar="ID",
+        help=tr("指定した1文書の紐付けがこの記事 ID と異なる場合は、取り込まず終了コード 2",
+                "Exit with code 2 without pulling if the selected document is not linked to this entry ID"))
+    pull_parser.add_argument("--expect-server", metavar="URL",
+        help=tr("--expect-id と併用。確認時の接続先（認証情報を除いた URL）と照合する",
+                "With --expect-id, check the server URL against the reviewed URL without credentials"))
     pull_parser.add_argument("--expect-entity", choices=["items", "experiments", "resources"],
-                             help="--expect-id と併用。確認時の記事の種別と照合する")
+                             help=tr("--expect-id と併用。確認時の記事の種別と照合する",
+                                     "With --expect-id, check the entry type against the reviewed type"))
 
-    log_parser = sub.add_parser("log", help="同期ログを表示", parents=[sub_common])
-    log_parser.add_argument("--limit", "-l", type=int, default=20, help="表示件数（デフォルト: 20）")
+    log_parser = sub.add_parser("log", help=tr("同期ログを表示", "Show the sync log"), parents=[sub_common])
+    log_parser.add_argument("--limit", "-l", type=int, default=20,
+        help=tr("表示件数（デフォルト: 20）", "Maximum number of results (default: 20)"))
 
-    clone_parser = sub.add_parser("clone", help="eLabFTW からプロジェクトを構築", parents=[sub_common])
-    clone_parser.add_argument("--url", required=True, help="eLabFTW の URL")
-    clone_parser.add_argument("--id", type=int, action="append", required=True, help="取得するエンティティ ID（複数指定可）")
-    clone_parser.add_argument("--dir", default=None, help="プロジェクトディレクトリ名")
-    clone_parser.add_argument("--entity", default="items", choices=["items", "experiments", "resources"], help="エンティティ種別")
-    clone_parser.add_argument("--no-verify", action="store_true", help="SSL 検証を無効化")
+    clone_parser = sub.add_parser("clone",
+        help=tr("eLabFTW からプロジェクトを構築", "Create a local project from eLabFTW entries"), parents=[sub_common])
+    clone_parser.add_argument("--url", required=True, help=tr("eLabFTW の URL", "eLabFTW URL"))
+    clone_parser.add_argument("--id", type=int, action="append", required=True,
+        help=tr("取得するエンティティ ID（複数指定可）", "Entry ID to retrieve (repeatable)"))
+    clone_parser.add_argument("--dir", default=None, help=tr("プロジェクトディレクトリ名", "Project directory name"))
+    clone_parser.add_argument("--entity", default="items", choices=["items", "experiments", "resources"],
+        help=tr("エンティティ種別", "Entry type"))
+    clone_parser.add_argument("--no-verify", action="store_true",
+        help=tr("SSL 検証を無効化", "Disable TLS certificate verification"))
 
-    tag_parser = sub.add_parser("tag", help="タグを管理", parents=[sub_common])
+    tag_parser = sub.add_parser("tag", help=tr("タグを管理", "Manage tags"), parents=[sub_common])
     tag_sub = tag_parser.add_subparsers(dest="tag_action")
-    tag_list_p = tag_sub.add_parser("list", help="タグ一覧を表示")
-    tag_list_p.add_argument("--id", type=int, default=None, help="エンティティ ID")
+    tag_list_p = tag_sub.add_parser("list", help=tr("タグ一覧を表示", "List tags"))
+    tag_list_p.add_argument("--id", type=int, default=None, help=tr("エンティティ ID", "Entry ID"))
     tag_list_p.add_argument("--entity", default=None, choices=["items", "experiments", "resources"], help="items / experiments / resources")
-    tag_add_p = tag_sub.add_parser("add", help="タグを追加")
-    tag_add_p.add_argument("tag_name", help="追加するタグ名")
-    tag_add_p.add_argument("--id", type=int, default=None, help="エンティティ ID")
+    tag_add_p = tag_sub.add_parser("add", help=tr("タグを追加", "Add a tag"))
+    tag_add_p.add_argument("tag_name", help=tr("追加するタグ名", "Tag name to add"))
+    tag_add_p.add_argument("--id", type=int, default=None, help=tr("エンティティ ID", "Entry ID"))
     tag_add_p.add_argument("--entity", default=None, choices=["items", "experiments", "resources"], help="items / experiments / resources")
-    tag_rm_p = tag_sub.add_parser("remove", help="タグを外す")
-    tag_rm_p.add_argument("tag_name", help="外すタグ名")
-    tag_rm_p.add_argument("--id", type=int, default=None, help="エンティティ ID")
+    tag_rm_p = tag_sub.add_parser("remove", help=tr("タグを外す", "Remove a tag"))
+    tag_rm_p.add_argument("tag_name", help=tr("外すタグ名", "Tag name to remove"))
+    tag_rm_p.add_argument("--id", type=int, default=None, help=tr("エンティティ ID", "Entry ID"))
     tag_rm_p.add_argument("--entity", default=None, choices=["items", "experiments", "resources"], help="items / experiments / resources")
 
-    relate_parser = sub.add_parser("relate", help="実験ノート・リソース間のリンクを管理", parents=[sub_common])
+    relate_parser = sub.add_parser("relate",
+        help=tr("実験ノート・リソース間のリンクを管理", "Manage links between experiments and resources"), parents=[sub_common])
     relate_sub = relate_parser.add_subparsers(dest="relate_action", required=True)
-    relate_list_p = relate_sub.add_parser("list", help="リンク一覧を表示")
-    relate_add_p = relate_sub.add_parser("add", help="リンクを追加（複数指定可）")
-    relate_rm_p = relate_sub.add_parser("remove", help="リンクを外す（リンク先は削除しない）")
+    relate_list_p = relate_sub.add_parser("list", help=tr("リンク一覧を表示", "List links"))
+    relate_add_p = relate_sub.add_parser("add", help=tr("リンクを追加（複数指定可）", "Add one or more links"))
+    relate_rm_p = relate_sub.add_parser("remove",
+        help=tr("リンクを外す（リンク先は削除しない）", "Remove links without deleting their destinations"))
     for p in (relate_add_p, relate_rm_p):
-        p.add_argument("target_ids", nargs="+", metavar="リンク先",
-                       help="リンク先の ID（--to が必要）、または同期済みの文書のパス・ディレクトリ・glob（種別は自動判定）")
+        p.add_argument("target_ids", nargs="+", metavar=tr("リンク先", "DESTINATION"),
+                       help=tr("リンク先の ID（--to が必要）、または同期済みの文書のパス・ディレクトリ・glob（種別は自動判定）",
+                               "Destination ID (requires --to) or a synced document path, directory or glob (type inferred)"))
         p.add_argument("--to", default=None, choices=["items", "experiments", "resources"],
-                       help="ID で指定したリンク先の種別")
+                       help=tr("ID で指定したリンク先の種別", "Destination entry type when using IDs"))
     for p in (relate_list_p, relate_add_p, relate_rm_p):
         # シェルが glob を展開した複数のパスも受け取る（--from a.md b.md）
-        p.add_argument("--from", dest="from_docs", action="extend", nargs="+", metavar="パス",
-                       help="リンク元の文書（パス・ディレクトリ・glob、複数指定可）。リンク先より後に書く")
-        p.add_argument("--id", type=int, default=None, help="リンク元エンティティ ID（省略時は同期済みの全文書）")
-        p.add_argument("--entity", default=None, choices=["items", "experiments", "resources"], help="リンク元の種別")
+        p.add_argument("--from", dest="from_docs", action="extend", nargs="+", metavar=tr("パス", "PATH"),
+                       help=tr("リンク元の文書（パス・ディレクトリ・glob、複数指定可）。リンク先より後に書く",
+                               "Source documents (paths, directories or globs). Specify these after the destinations."))
+        p.add_argument("--id", type=int, default=None,
+            help=tr("リンク元エンティティ ID（省略時は同期済みの全文書）", "Source entry ID (default: all synced documents)"))
+        p.add_argument("--entity", default=None, choices=["items", "experiments", "resources"],
+            help=tr("リンク元の種別", "Source entry type"))
 
-    meta_parser = sub.add_parser("metadata", help="メタデータを管理", parents=[sub_common])
+    meta_parser = sub.add_parser("metadata", help=tr("メタデータを管理", "Manage metadata"), parents=[sub_common])
     meta_sub = meta_parser.add_subparsers(dest="meta_action")
-    meta_get_p = meta_sub.add_parser("get", help="メタデータを表示")
-    meta_get_p.add_argument("--id", type=int, help="対象の記事 ID")
-    meta_set_p = meta_sub.add_parser("set", help="メタデータを設定")
-    meta_set_p.add_argument("--edit-stdin", action="store_true", help="標準入力 JSON の key・value で編集。既存キーは previous_token が必須、新規キーは省略")
-    meta_set_p.add_argument("keyvalues", nargs="*", help="key=value ペア")
-    meta_set_p.add_argument("--id", type=int, default=None, help="エンティティ ID")
+    meta_get_p = meta_sub.add_parser("get", help=tr("メタデータを表示", "Show metadata"))
+    meta_get_p.add_argument("--id", type=int, help=tr("対象の記事 ID", "Target entry ID"))
+    meta_set_p = meta_sub.add_parser("set", help=tr("メタデータを設定", "Set metadata"))
+    meta_set_p.add_argument("--edit-stdin", action="store_true",
+        help=tr("標準入力 JSON の key・value で編集。既存キーは previous_token が必須、新規キーは省略",
+                "Read key and value from JSON on stdin. Include previous_token for existing keys and omit it for new keys."))
+    meta_set_p.add_argument("keyvalues", nargs="*", help=tr("key=value ペア", "key=value pairs"))
+    meta_set_p.add_argument("--id", type=int, default=None, help=tr("エンティティ ID", "Entry ID"))
 
-    estatus_parser = sub.add_parser("entity-status", help="エンティティのステータスを管理", parents=[sub_common])
-    sub.add_parser("whoami", help="現在のユーザー情報を表示")
+    estatus_parser = sub.add_parser("entity-status",
+        help=tr("エンティティのステータスを管理", "Manage entry status"), parents=[sub_common])
+    sub.add_parser("whoami", help=tr("現在のユーザー情報を表示", "Show the current user and team"))
 
-    cat_parser = sub.add_parser("category", help="カテゴリを管理", parents=[sub_common])
+    cat_parser = sub.add_parser("category", help=tr("カテゴリを管理", "Manage categories"), parents=[sub_common])
     cat_sub = cat_parser.add_subparsers(dest="cat_action")
-    cat_list_p = cat_sub.add_parser("list", help="カテゴリ一覧を表示")
+    cat_list_p = cat_sub.add_parser("list", help=tr("カテゴリ一覧を表示", "List categories"))
     cat_list_p.add_argument("--entity", default=None, choices=["items", "experiments", "resources"], help="items / experiments / resources")
-    cat_show_p = cat_sub.add_parser("show", help="現在のカテゴリを表示")
-    cat_show_p.add_argument("--id", type=int, required=True, help="エンティティ ID")
+    cat_show_p = cat_sub.add_parser("show", help=tr("現在のカテゴリを表示", "Show the current category"))
+    cat_show_p.add_argument("--id", type=int, required=True, help=tr("エンティティ ID", "Entry ID"))
     cat_show_p.add_argument("--entity", required=True, choices=["items", "experiments", "resources"], help="items / experiments / resources")
-    cat_set_p = cat_sub.add_parser("set", help="カテゴリを設定")
-    cat_set_p.add_argument("category_value", help="カテゴリ ID または名前")
-    cat_set_p.add_argument("--id", type=int, required=True, help="エンティティ ID")
+    cat_set_p = cat_sub.add_parser("set", help=tr("カテゴリを設定", "Set the category"))
+    cat_set_p.add_argument("category_value", help=tr("カテゴリ ID または名前", "Category ID or name"))
+    cat_set_p.add_argument("--id", type=int, required=True, help=tr("エンティティ ID", "Entry ID"))
     cat_set_p.add_argument("--entity", required=True, choices=["items", "experiments", "resources"], help="items / experiments / resources")
 
-    new_parser = sub.add_parser("new", help="テンプレートから新規ドキュメントを作成", parents=[sub_common])
-    new_parser.add_argument("--list-targets", action="store_true", help="文書の作成先を JSON で一覧表示")
-    new_parser.add_argument("--list", dest="list_templates", action="store_true", help="テンプレート一覧を表示")
-    new_parser.add_argument("--template-id", type=int, default=None, help="テンプレート ID")
-    new_parser.add_argument("--title", default=None, help="ファイルのタイトル（省略時はテンプレート名）")
-    new_parser.add_argument("--output", "-o", default=None, help="出力ファイルパス")
+    new_parser = sub.add_parser("new",
+        help=tr("テンプレートから新規ドキュメントを作成", "Create a document from a template"), parents=[sub_common])
+    new_parser.add_argument("--list-targets", action="store_true",
+        help=tr("文書の作成先を JSON で一覧表示", "List document destinations as JSON"))
+    new_parser.add_argument("--list", dest="list_templates", action="store_true", help=tr("テンプレート一覧を表示", "List templates"))
+    new_parser.add_argument("--template-id", type=int, default=None, help=tr("テンプレート ID", "Template ID"))
+    new_parser.add_argument("--title", default=None,
+        help=tr("ファイルのタイトル（省略時はテンプレート名）", "Document title (default: template name)"))
+    new_parser.add_argument("--output", "-o", default=None, help=tr("出力ファイルパス", "Output file path"))
 
     for article_parser in (tag_parser, relate_parser, meta_parser):
-        article_parser.add_argument("--expect-article-url", help="選択済みの記事 URL と現在の送信先を照合")
+        article_parser.add_argument("--expect-article-url",
+            help=tr("選択済みの記事 URL と現在の送信先を照合", "Check the current destination against the selected entry URL"))
     for json_parser in (tag_parser, relate_parser, meta_parser, new_parser):
-        json_parser.add_argument("--json", action="store_true", help="結果を JSON で表示")
+        json_parser.add_argument("--json", action="store_true", help=tr("結果を JSON で表示", "Print results as JSON"))
 
-    list_parser = sub.add_parser("list", help="リモートのリソース/実験ノート一覧を表示", parents=[sub_common])
-    list_parser.add_argument("--entity", dest="entity_type", default="items", choices=["items", "experiments", "resources"], help="エンティティ種別")
-    list_parser.add_argument("--limit", type=int, default=20, help="表示件数（デフォルト: 20）")
+    list_parser = sub.add_parser("list",
+        help=tr("リモートのリソース/実験ノート一覧を表示", "List remote resources or experiments"), parents=[sub_common])
+    list_parser.add_argument("--entity", dest="entity_type", default="items", choices=["items", "experiments", "resources"],
+        help=tr("エンティティ種別", "Entry type"))
+    list_parser.add_argument("--limit", type=int, default=20,
+        help=tr("表示件数（デフォルト: 20）", "Maximum number of results (default: 20)"))
 
-    search_parser = sub.add_parser("search", help="リソース/実験ノートを検索（作成者・日付・タグ・カテゴリで絞り込み）", parents=[sub_common])
-    search_parser.add_argument("keyword", nargs="*", help="タイトル・本文・eLabID に含まれる語（省略可）")
+    search_parser = sub.add_parser("search",
+        help=tr("リソース/実験ノートを検索（作成者・日付・タグ・カテゴリで絞り込み）",
+                "Search resources and experiments by author, date, tag or category"), parents=[sub_common])
+    search_parser.add_argument("keyword", nargs="*",
+        help=tr("タイトル・本文・eLabID に含まれる語（省略可）", "Search terms in the title, body or eLabID (optional)"))
     search_parser.add_argument("--entity", dest="entity_type", default="all",
-                               choices=["all", "items", "experiments", "resources"], help="検索する種別（デフォルト: all）")
-    search_parser.add_argument("--author", default=None, help="作成者（名前の部分一致・me・ユーザー ID）")
-    search_parser.add_argument("--since", default=None, metavar="YYYY-MM-DD", help="記事の日付がこの日以降")
-    search_parser.add_argument("--until", default=None, metavar="YYYY-MM-DD", help="記事の日付がこの日以前")
-    search_parser.add_argument("--updated-since", default=None, metavar="YYYY-MM-DD", help="最終更新日がこの日以降")
-    search_parser.add_argument("--updated-until", default=None, metavar="YYYY-MM-DD", help="最終更新日がこの日以前")
-    search_parser.add_argument("--tag", action="append", default=None, help="タグ（複数指定ですべてを含む記事）")
-    search_parser.add_argument("--category", default=None, help="カテゴリ名（完全一致）または ID")
-    search_parser.add_argument("--status", default=None, help="ステータス名（完全一致）または ID")
+                               choices=["all", "items", "experiments", "resources"],
+                                   help=tr("検索する種別（デフォルト: all）", "Entry type to search (default: all)"))
+    search_parser.add_argument("--author", default=None,
+        help=tr("作成者（名前の部分一致・me・ユーザー ID）", "Author (partial name, me or user ID)"))
+    search_parser.add_argument("--since", default=None, metavar="YYYY-MM-DD",
+        help=tr("記事の日付がこの日以降", "Include entries dated on or after this day"))
+    search_parser.add_argument("--until", default=None, metavar="YYYY-MM-DD",
+        help=tr("記事の日付がこの日以前", "Include entries dated on or before this day"))
+    search_parser.add_argument("--updated-since", default=None, metavar="YYYY-MM-DD",
+        help=tr("最終更新日がこの日以降", "Include entries last updated on or after this day"))
+    search_parser.add_argument("--updated-until", default=None, metavar="YYYY-MM-DD",
+        help=tr("最終更新日がこの日以前", "Include entries last updated on or before this day"))
+    search_parser.add_argument("--tag", action="append", default=None,
+        help=tr("タグ（複数指定ですべてを含む記事）", "Require this tag (repeat to require all specified tags)"))
+    search_parser.add_argument("--category", default=None, help=tr("カテゴリ名（完全一致）または ID", "Exact category name or ID"))
+    search_parser.add_argument("--status", default=None, help=tr("ステータス名（完全一致）または ID", "Exact status name or ID"))
     search_parser.add_argument("--scope", default=None, choices=["mine", "team", "all"],
-                               help="範囲（mine: 自分 / team: 現在のチーム / all: 読めるすべて。省略時は eLabFTW の設定）")
+                               help=tr("範囲（mine: 自分 / team: 現在のチーム / all: 読めるすべて。省略時は eLabFTW の設定）",
+                                       "Search your entries (mine), the current team (team) or all accessible entries (all). Defaults to your eLabFTW settings."))
     search_parser.add_argument("--order", default=None, choices=["date", "lastchange", "title", "id", "cat", "status",
-                                                                  "user", "rating", "customid", "comment"], help="並び順")
-    search_parser.add_argument("--sort", default=None, choices=["asc", "desc"], help="昇順 / 降順（デフォルト: desc）")
-    search_parser.add_argument("--limit", type=int, default=20, help="表示件数（デフォルト: 20）")
-    search_parser.add_argument("--offset", type=int, default=0, help="先頭から飛ばす件数")
-    search_parser.add_argument("--json", action="store_true", help="JSON で出力（AI エージェント・スクリプト向け）")
-    search_parser.add_argument("--body", action="store_true", help="本文（Markdown）も出力")
+                                                                  "user", "rating", "customid", "comment"],
+                                                                      help=tr("並び順", "Sort field"))
+    search_parser.add_argument("--sort", default=None, choices=["asc", "desc"],
+        help=tr("昇順 / 降順（デフォルト: desc）", "Ascending or descending order (default: desc)"))
+    search_parser.add_argument("--limit", type=int, default=20,
+        help=tr("表示件数（デフォルト: 20）", "Maximum number of results (default: 20)"))
+    search_parser.add_argument("--offset", type=int, default=0, help=tr("先頭から飛ばす件数", "Number of initial results to skip"))
+    search_parser.add_argument("--json", action="store_true",
+        help=tr("JSON で出力（AI エージェント・スクリプト向け）", "Print JSON for scripts or AI agents"))
+    search_parser.add_argument("--body", action="store_true", help=tr("本文（Markdown）も出力", "Include the Markdown body"))
 
-    link_parser = sub.add_parser("link", help="既存リモートエンティティとローカルを紐付け", parents=[sub_common])
-    link_parser.add_argument("entity_id", type=int, nargs="?", help="リモートエンティティ ID")
-    link_parser.add_argument("--file", default=None, help="紐付けるローカルファイル名（each モード時）")
+    link_parser = sub.add_parser("link",
+        help=tr("既存リモートエンティティとローカルを紐付け", "Link a local document to an existing remote entry"), parents=[sub_common])
+    link_parser.add_argument("entity_id", type=int, nargs="?", help=tr("リモートエンティティ ID", "Remote entry ID"))
+    link_parser.add_argument("--file", default=None,
+        help=tr("紐付けるローカルファイル名（each モード時）", "Local filename to link in each mode"))
 
-    link_parser.add_argument("--new", action="store_true", help="対応するリモート記事が存在しないと確認後、新規追跡を再開")
+    link_parser.add_argument("--new", action="store_true",
+        help=tr("対応するリモート記事が存在しないと確認後、新規追跡を再開",
+                "Resume tracking as a new entry only after confirming that no matching remote entry exists"))
 
-    rm_parser = sub.add_parser("rm", help="文書を保持して追跡解除し、今後の同期から除外", parents=[sub_common])
-    rm_parser.add_argument("files", nargs="*", help="解除するファイル・ディレクトリ・glob（カレントディレクトリ基準、複数指定可）")
-    rm_parser.add_argument("--regex", action="append", help="ファイル名に部分一致する正規表現（複数指定可）")
-    rm_parser.add_argument("--id", type=int, action="append", help="解除するリモート ID（複数指定可）")
-    rm_parser.add_argument("--entity", choices=["items", "experiments", "resources"], help="ID のエンティティ種別")
-    rm_parser.add_argument("--local", action="store_true", help="対象のローカル Markdown ファイルも削除する")
+    rm_parser = sub.add_parser("rm",
+        help=tr("文書を保持して追跡解除し、今後の同期から除外",
+                "Stop tracking documents and exclude them from future syncs while keeping local files"), parents=[sub_common])
+    rm_parser.add_argument("files", nargs="*",
+        help=tr("解除するファイル・ディレクトリ・glob（カレントディレクトリ基準、複数指定可）",
+                "Files, directories or globs to untrack, relative to the current directory"))
+    rm_parser.add_argument("--regex", action="append",
+        help=tr("ファイル名に部分一致する正規表現（複数指定可）", "Match filenames by regular expression (repeatable)"))
+    rm_parser.add_argument("--id", type=int, action="append",
+        help=tr("解除するリモート ID（複数指定可）", "Remote ID to untrack (repeatable)"))
+    rm_parser.add_argument("--entity", choices=["items", "experiments", "resources"],
+        help=tr("ID のエンティティ種別", "Entry type for the specified IDs"))
+    rm_parser.add_argument("--local", action="store_true",
+        help=tr("対象のローカル Markdown ファイルも削除する", "Also delete the selected local Markdown files"))
 
-    sub.add_parser("verify", help="ローカルとリモートの整合性チェック", parents=[sub_common])
+    sub.add_parser("verify",
+        help=tr("ローカルとリモートの整合性チェック", "Check consistency between local documents and remote entries"), parents=[sub_common])
 
-    profile_parser = sub.add_parser("profile", help="接続プロファイルを管理", parents=[sub_common])
+    profile_parser = sub.add_parser("profile", help=tr("接続プロファイルを管理", "Manage connection profiles"), parents=[sub_common])
     profile_sub = profile_parser.add_subparsers(dest="profile_action")
-    profile_sub.add_parser("list", help="プロファイル一覧を表示")
-    profile_add_p = profile_sub.add_parser("add", help="プロファイルを追加")
-    profile_add_p.add_argument("profile_name", help="プロファイル名")
-    profile_add_p.add_argument("--url", required=True, help="eLabFTW の URL")
-    profile_add_p.add_argument("--api-key", default=None, help="API キー")
+    profile_sub.add_parser("list", help=tr("プロファイル一覧を表示", "List profiles"))
+    profile_add_p = profile_sub.add_parser("add", help=tr("プロファイルを追加", "Add a profile"))
+    profile_add_p.add_argument("profile_name", help=tr("プロファイル名", "Profile name"))
+    profile_add_p.add_argument("--url", required=True, help=tr("eLabFTW の URL", "eLabFTW URL"))
+    profile_add_p.add_argument("--api-key", default=None, help=tr("API キー", "API key"))
     profile_add_p.add_argument("--api-key-env", default=None,
-                               help="API キーを読む環境変数の名前（キーを設定ファイルに書かない。--api-key とは同時に指定できない）")
-    profile_add_p.add_argument("--no-verify", action="store_true", help="SSL 検証を無効化")
-    profile_rm_p = profile_sub.add_parser("remove", help="プロファイルを削除")
-    profile_rm_p.add_argument("profile_name", help="削除するプロファイル名")
+                               help=tr("API キーを読む環境変数の名前（キーを設定ファイルに書かない。--api-key とは同時に指定できない）",
+                                       "Read the API key from this environment variable instead of storing the key in the configuration file. Cannot be used with --api-key."))
+    profile_add_p.add_argument("--no-verify", action="store_true",
+        help=tr("SSL 検証を無効化", "Disable TLS certificate verification"))
+    profile_rm_p = profile_sub.add_parser("remove", help=tr("プロファイルを削除", "Remove a profile"))
+    profile_rm_p.add_argument("profile_name", help=tr("削除するプロファイル名", "Name of the profile to remove"))
 
     estatus_sub = estatus_parser.add_subparsers(dest="status_action")
-    estatus_sub.add_parser("show", help="現在のステータスを表示")
-    estatus_set_p = estatus_sub.add_parser("set", help="ステータスを変更")
-    estatus_set_p.add_argument("status_id", help="ステータス ID")
-    estatus_set_p.add_argument("--id", type=int, default=None, help="対象エンティティ ID（省略時は全同期済みエンティティ）")
+    estatus_sub.add_parser("show", help=tr("現在のステータスを表示", "Show the current status"))
+    estatus_set_p = estatus_sub.add_parser("set", help=tr("ステータスを変更", "Change the status"))
+    estatus_set_p.add_argument("status_id", help=tr("ステータス ID", "Status ID"))
+    estatus_set_p.add_argument("--id", type=int, default=None,
+        help=tr("対象エンティティ ID（省略時は全同期済みエンティティ）", "Target entry ID (default: all synced entries)"))
 
-    backup_parser = sub.add_parser("backup", help="バックアップ一覧", parents=[sub_common])
+    backup_parser = sub.add_parser("backup", help=tr("バックアップ一覧", "List backups"), parents=[sub_common])
     backup_parser.add_argument("backup_action", choices=["list"])
-    restore_parser = sub.add_parser("restore", help="ローカルバックアップを復元", parents=[sub_common])
+    restore_parser = sub.add_parser("restore", help=tr("ローカルバックアップを復元", "Restore a local backup"), parents=[sub_common])
     restore_parser.add_argument("backup_id")
-    mv_parser = sub.add_parser("mv", help="文書と紐付けを移動", parents=[sub_common])
+    mv_parser = sub.add_parser("mv",
+        help=tr("文書と紐付けを移動", "Move a document and keep its entry association"), parents=[sub_common])
     mv_parser.add_argument("old")
     mv_parser.add_argument("new")
-    mv_parser.add_argument("--expect-id", type=int, metavar="ID", help="移動元の紐付けがこの記事 ID と異なる場合は、移動せず終了コード 2")
-    mv_parser.add_argument("--expect-server", metavar="URL", help="--expect-id と併用。確認時の接続先（認証情報を除いた URL）と照合する")
+    mv_parser.add_argument("--expect-id", type=int, metavar="ID",
+        help=tr("移動元の紐付けがこの記事 ID と異なる場合は、移動せず終了コード 2",
+                "Exit with code 2 without moving if the source is not linked to this entry ID"))
+    mv_parser.add_argument("--expect-server", metavar="URL",
+        help=tr("--expect-id と併用。確認時の接続先（認証情報を除いた URL）と照合する",
+                "With --expect-id, check the server URL against the reviewed URL without credentials"))
     mv_parser.add_argument("--expect-entity", choices=["items", "experiments", "resources"],
-                             help="--expect-id と併用。確認時の記事の種別と照合する")
+                             help=tr("--expect-id と併用。確認時の記事の種別と照合する",
+                                     "With --expect-id, check the entry type against the reviewed type"))
 
     return parser
 
 
+HELP_EPILOG_EN = """\
+Examples:
+  esync                          Push local changes to eLabFTW
+  esync push docs/a.md           Push one document (also accepts directories, globs and --regex)
+  esync pull                     Pull changes from eLabFTW
+  esync pull --id 42 --entity items
+                                 Retrieve resource #42
+  esync diff                     Show local and remote changes
+  esync status                   Check sync status
+  esync search sample --author me --tag T --since 2026-01-01 --json
+                                 Search by keyword, author, tag and date
+  esync tag list                 List remote tags
+  esync tag add "reviewed"       Add a tag
+  esync tag remove "reviewed"    Remove a tag
+  esync metadata get             Show metadata
+  esync metadata set k=v         Set metadata
+  esync entity-status show       Show entry status
+  esync entity-status set 1      Change entry status
+  esync category list            List categories
+  esync category show --id 42 --entity items
+                                 Show the current category
+  esync category set "Protocol" --id 42 --entity items
+                                 Set the category
+  esync whoami                   Show the current user and team
+  esync new --list               List templates
+  esync new --template-id 1      Create a local file from a template
+  esync init                     Create a configuration file interactively
+  esync update                   Update to the latest version
+"""
+
+
 def main():
+    # Help exits during parsing, so select the language before building the full parser.
+    language_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    language_parser.add_argument("--lang", choices=("en", "ja", "auto"))
+    language, _ = language_parser.parse_known_args()
+    with use_language(language.lang):
+        _run_cli()
+
+
+def _run_cli():
     args = build_parser().parse_args()
     commands = {
         None: cmd_sync, "push": cmd_sync, "status": cmd_status, "init": cmd_init,
@@ -3371,14 +3697,15 @@ def main():
             args.command == "category" and args.cat_action == "set")
         if other_write:
             if no_dry_run and getattr(args, "dry_run", False):
-                raise ValueError("このコマンドは --dry-run に対応していません（変更は行いません）")
+                raise ValueError(tr("このコマンドは --dry-run に対応していません（変更は行いません）",
+                                    "This command does not support --dry-run. No changes were made."))
             handler = project_command(handler)
         result = handler(args)
     except ValueError as exc:
-        print(f"設定・引数エラー: {exc}", file=sys.stderr)
+        print(tr("設定・引数エラー: {}", "Configuration or argument error: {}").format(exc), file=sys.stderr)
         raise SystemExit(2)
     except Exception as exc:
-        print(f"エラー: {error_text(exc)}", file=sys.stderr)
+        print(tr("エラー: {}", "Error: {}").format(error_text(exc)), file=sys.stderr)
         raise SystemExit(1)
     finally:
         # eLabFTW 側の成否に関わらず通知する（通知しない条件は update_check.py 参照）

@@ -46,6 +46,12 @@ exports.run = async function () {
         assert.deepEqual(JSON.parse(calls[4].options.input), { key: '担当', value: 'B', previous_token: 'previous-token' });
         assert.ok(calls[4].args.includes('--edit-stdin'));
         assert.ok(!calls[4].args.includes('担当=B'));
+        // Choosing a localized label must still send the CLI's original entity key.
+        vscode.window.showQuickPick = async choices => (await choices)[1];
+        vscode.window.showInputBox = async () => '17';
+        await actions.edit(links);
+        assert.deepEqual(calls.at(-1).args.slice(-3), ['--to=experiments', '--', '17']);
+
         const project = { ...folder, uri: vscode.Uri.file(root) };
         const history = [];
         const requests = [];
@@ -55,7 +61,7 @@ exports.run = async function () {
             if (args[0] === 'log') return { code: 0, stdout: '同期履歴' };
             let data;
             if (args.includes('--list-targets')) data = { targets: [{ target: 'Lab', docs_dir: 'notes', selector: 'notes' }] };
-            else if (args.includes('--list')) data = { templates: [{ title: '日報', id: 7 }] };
+            else if (args.includes('--list')) data = { templates: [{ title: '日報', id: 7 }, { title: '', id: 8 }] };
             else {
                 await fs.mkdir(path.join(root, 'notes'));
                 await fs.writeFile(path.join(root, filename), '# 日報');
@@ -65,7 +71,14 @@ exports.run = async function () {
         };
         const templateActions = articleActions(cli, () => [project], () => {}, {
             appendLine: line => history.push(line), show: () => {} }, {});
-        vscode.window.showQuickPick = async choices => (await choices)[0];
+        vscode.window.showQuickPick = async choices => {
+            const rows = await choices;
+            if (rows.length === 2) {
+                const japanese = require('../i18n').forLanguage(vscode.env.language).language === 'ja';
+                assert.equal(rows[1].label, japanese ? '無題' : 'Untitled');
+            }
+            return rows[0];
+        };
         vscode.window.showInputBox = async () => '実験記録';
         await templateActions.newDocument();
         assert.deepEqual(requests[2], ['new', '--json', '--target=notes', '--template-id=7', '--title=実験記録']);

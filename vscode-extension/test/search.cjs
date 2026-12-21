@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const vscode = require('vscode');
+const japanese = require('../i18n').forLanguage(vscode.env.language).language === 'ja';
 const { articleActions, openBeside } = require('../articles');
 
 exports.run = async function () {
@@ -29,7 +30,7 @@ exports.run = async function () {
             const rows = await choices;
             if (typeof rows[0] === 'string') return rows[0];
             if (++count === 1) {
-                assert.deepEqual(rows.map(r => r.description), ['リソース #17', '実験ノート #17', undefined]);
+                assert.deepEqual(rows.map(r => r.description), japanese ? ['リソース #17', '実験ノート #17', undefined] : ['Resource #17', 'Experiment #17', undefined]);
                 assert.match(rows[1].detail, /2026-11-01/);
                 return rows[2];
             }
@@ -48,7 +49,7 @@ exports.run = async function () {
         await actions.search();
         assert.ok(calls.at(-1).includes('--target=other'));
         assert.deepEqual(calls.at(-1).slice(-2), ['--', '-操作']);
-        assert.match(messages[0][0], /該当する記事はありません/);
+        assert.match(messages[0][0], japanese ? /該当する記事はありません/ : /No matching entries/);
         fail = true;
         await assert.rejects(actions.search(), /接続に失敗/);
         w.showInputBox = async () => undefined;
@@ -74,12 +75,12 @@ exports.run = async function () {
         assert.equal(calls.at(-1)[0], 'search', 'existing local article is opened without pulling');
         c.getCommands = async () => [];
         await openBeside(items);
-        assert.match(messages.at(-1)[1], /外部ブラウザ/);
+        assert.match(messages.at(-1)[1], japanese ? /外部ブラウザ/ : /External Browser/);
         const externalUrls = [];
         vscode.env.openExternal = async uri => { externalUrls.push(uri.toString(true)); return true; };
         c.getCommands = async () => ['workbench.action.browser.open'];
         c.executeCommand = async () => { throw new Error('表示できません'); };
-        w.showInformationMessage = async () => '外部ブラウザで開く';
+        w.showInformationMessage = async () => (japanese ? '外部ブラウザで開く' : 'Open in External Browser');
         await openBeside(items);
         assert.deepEqual(externalUrls, [items.url]);
         assert.equal(opened.length, 1);

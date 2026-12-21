@@ -1,0 +1,45 @@
+# Copy this file to .elab-sync.yaml in your workspace. Set ELABFTW_API_KEY
+# in the environment. Keep your configuration, state and backups out of Git.
+# Use esync --lang en --help or set ESYNC_LANG=en to select English.
+elabftw:
+  url: "https://your-elabftw.example.com"
+  verify_ssl: true
+
+targets:
+  - title: "Experiment notes"
+    docs_dir: "docs/"
+    pattern: "*.md"
+    mode: each
+    entity: experiments
+    body_format: md
+    # Optional directory for downloading non-image attachments.
+    # attachments_dir: "attachments/"
+    # Optional title aliases. Front matter and an initial "# title: ..." take priority.
+    # title_map:
+    #   report01.md: "First quarter report"
+
+# For multiple teams, replace the elabftw and targets sections above with
+# your own profiles and targets. Each key must belong to its intended team.
+# Specify the environment variable name in api_key_env, never its value.
+#
+# profiles:
+#   default:
+#     url: "https://your-elabftw.example.com"
+#     api_key_env: MAIN_TEAM_KEY
+#     team: "Main"
+#   second:
+#     url: "https://your-elabftw.example.com"
+#     api_key_env: SECOND_TEAM_KEY
+#     team: "Second"
+# targets:
+#   - title: "Experiments"
+#     docs_dir: "experiments/"
+#     profile: default
+#     entity: experiments
+#     body_format: md
+#   - title: "Shared protocols"
+#     docs_dir: "protocols/"
+#     profile: second
+#     entity: items
+#     body_format: md
+#     tags: ["protocol"]

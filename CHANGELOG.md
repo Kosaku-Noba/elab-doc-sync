@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Added English and Japanese display language selection to the CLI and MCP server, localized the VS Code extension, and added [English documentation](docs/en/01_README.md). Existing JSON sync state identifiers and conflict markers remain compatible.
+- CLI と MCP の表示言語を `--lang` または `ESYNC_LANG` で選べます。VS Code 拡張はエディターの表示言語に従います。英語の導入ガイドと詳細仕様書も追加しました。
+
 ## v1.5.0 (2026-12-16)
 
 ### 追加
