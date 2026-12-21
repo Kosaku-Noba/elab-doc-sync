@@ -32,6 +32,8 @@ def test_english_help_covers_every_subcommand():
 @pytest.mark.parametrize("option, expected", [
     (["--lang", "en"], "Check synchronization status"),
     (["--lang=ja"], "同期状態を確認"),
+    (["--la", "en"], "Check synchronization status"),
+    (["-c", "project.yaml", "--lan=en"], "Check synchronization status"),
     (["--lang", "auto"], "Check synchronization status"),
     ([], "同期状態を確認"),
 ])
@@ -56,6 +58,15 @@ def test_language_with_default_push_and_shared_options(monkeypatch):
     for args, lang in calls:
         assert lang == "en"
         assert args.dry_run and args.config == "file.yaml" and args.target == "A"
+
+
+def test_language_abbreviation_does_not_consume_subcommand_options(monkeypatch):
+    calls = []
+    monkeypatch.setenv("ESYNC_LANG", "ja")
+    monkeypatch.setattr(cli, "cmd_log", lambda args: calls.append((args.limit, get_language())))
+    monkeypatch.setattr(sys, "argv", ["esync", "--l", "en", "log", "--l", "5"])
+    cli.main()
+    assert calls == [(5, "en")]
 
 
 def test_invalid_language_never_pushes(monkeypatch):

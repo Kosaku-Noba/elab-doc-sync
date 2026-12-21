@@ -3313,7 +3313,7 @@ def _installed_version():
         return "unknown"
 
 
-def build_parser():
+def _common_parsers():
     # Keep options supplied before the subcommand intact (e.g. esync -t X push).
     common = argparse.ArgumentParser(add_help=False)
     sub_common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
@@ -3336,7 +3336,14 @@ def build_parser():
             "If attachments_dir exists, delete non-image attachments matching attachments_pattern that have "
             "neither a local file of the same name nor a reference in the body"))
     common.set_defaults(config=DEFAULT_CONFIG)
+    common.add_argument("--lang", choices=("en", "ja", "auto"),
+                        help=tr("表示言語（サブコマンドの前に指定。既定は ESYNC_LANG またはシステム言語）",
+                                "Display language. Use before the subcommand. Defaults to ESYNC_LANG or the system locale."))
+    return common, sub_common
 
+
+def build_parser():
+    common, sub_common = _common_parsers()
     parser = argparse.ArgumentParser(
         prog=Path(sys.argv[0]).stem if Path(sys.argv[0]).stem in ("esync", "elab-doc-sync") else "elab-doc-sync",
         description=tr("Markdown ドキュメントを eLabFTW に同期する CLI ツール", "Synchronize Markdown documents with eLabFTW"),
@@ -3344,9 +3351,6 @@ def build_parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         parents=[common],
     )
-    parser.add_argument("--lang", choices=("en", "ja", "auto"),
-                        help=tr("表示言語（サブコマンドの前に指定。既定は ESYNC_LANG またはシステム言語）",
-                                "Display language. Use before the subcommand. Defaults to ESYNC_LANG or the system locale."))
     parser.add_argument("--version", "-V", action="version", version=f"%(prog)s {_installed_version()}")
 
     sub = parser.add_subparsers(dest="command")
@@ -3666,8 +3670,10 @@ Examples:
 
 def main():
     # Help exits during parsing, so select the language before building the full parser.
-    language_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    language_parser.add_argument("--lang", choices=("en", "ja", "auto"))
+    # Match the top-level parser's abbreviations, but leave arguments after the
+    # command alone (e.g. `log --l 5` means --limit, not --lang).
+    language_parser, _ = _common_parsers()
+    language_parser.add_argument("command_and_args", nargs=argparse.REMAINDER)
     language, _ = language_parser.parse_known_args()
     with use_language(language.lang):
         _run_cli()
