@@ -1,5 +1,7 @@
 # elab-doc-sync
 
+[English guide](README.en.md) | 日本語
+
 Markdown ドキュメントを eLabFTW に同期する CLI ツール。`esync` エイリアスでも使えます。
 
 ## これは何？

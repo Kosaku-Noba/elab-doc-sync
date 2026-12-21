@@ -1,5 +1,7 @@
 # esync for eLabFTW
 
+[English guide](README.en.md) | 日本語
+
 VS Code の左端にある esync アイコンから、編集中の Markdown の送信先と、プロジェクト全体の同期状態を確認できます。
 
 ## セットアップ
