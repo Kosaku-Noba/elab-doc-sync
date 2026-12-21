@@ -14,6 +14,7 @@ import tempfile
 import time
 import uuid
 
+from .i18n import tr
 from .result import progress
 
 BACKUPS = ".elab-sync-backups"
@@ -44,7 +45,7 @@ def atomic_write(path: Path, data: str | bytes, mode: int | None = None, *, excl
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
-        raise ValueError(f"シンボリックリンクには書き込めません: {path}")
+        raise ValueError(tr("シンボリックリンクには書き込めません: {0}", "Cannot write to a symbolic link: {0}").format(path))
     if mode is None:
         mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
     fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -96,13 +97,20 @@ def hold_document(path: Path, backup: Path, expected_digest: str | None, *, asse
             raise
     try:
         if held.is_symlink() or not held.is_file():
-            raise ValueError(f"保存先が通常の本文ファイルではなくなりました: {held}")
+            raise ValueError(tr("保存先が通常の本文ファイルではなくなりました: {0}",
+                                "The destination is no longer a regular document file: {0}").format(held))
         data = held.read_bytes()
         if held != archive:
             atomic_write(archive, data)
-            progress(f"  別マウントの置換直前の実ファイル: {held}（場所の記録: {location}）")
+            progress(tr(
+                "  別マウントの置換直前の実ファイル: {0}（場所の記録: {1}）",
+                "  Original file on another mount before replacement: {0} (location recorded in {1})",
+            ).format(held, location))
         if hashlib.sha256(data).hexdigest() != expected_digest:
-            raise ValueError(f"取得中に本文が変更されました。退避した編集版: {archive}")
+            raise ValueError(tr(
+                "取得中に本文が変更されました。退避した編集版: {0}",
+                "The document changed during pull. A copy of the edited version is available at {0}.",
+            ).format(archive))
         yield held
     except BaseException:
         # 作業用のコピーを返す。退避した inode とその後の作業用の編集を分ける。
@@ -111,7 +119,11 @@ def hold_document(path: Path, backup: Path, expected_digest: str | None, *, asse
                 atomic_write(path, held.read_bytes(), mode=held.stat().st_mode & 0o777, exclusive=True)
             except OSError:
                 pass
-        progress(f"  置換直前の版: {held}。restore 前に必要な編集を復元対象の外にコピーしてください", warning=True)
+        progress(tr(
+            "  置換直前の版: {0}。restore 前に必要な編集を復元対象の外にコピーしてください",
+            "  Version immediately before replacement: {0}. Before restoring, copy any edits you need "
+            "outside the restore paths.",
+        ).format(held), warning=True)
         raise
 
 
@@ -124,15 +136,15 @@ def safe_path(root: Path, relative: str) -> Path:
     root = root.resolve()
     part = Path(relative)
     if part.is_absolute() or not part.parts or any(p in ("..", ".git") for p in part.parts) or "\\" in relative:
-        raise ValueError(f"安全でないパスです: {relative}")
+        raise ValueError(tr("安全でないパスです: {0}", "Unsafe path: {0}").format(relative))
     dest = root / part
     for p in (dest, *dest.parents):
         if p == root:
             break
         if p.is_symlink():
-            raise ValueError(f"シンボリックリンクは対象外です: {p}")
+            raise ValueError(tr("シンボリックリンクは対象外です: {0}", "Symbolic links are not supported: {0}").format(p))
     if not dest.resolve().is_relative_to(root) or dest == root:
-        raise ValueError(f"対象ディレクトリ外のパスです: {relative}")
+        raise ValueError(tr("対象ディレクトリ外のパスです: {0}", "Path outside the target directory: {0}").format(relative))
     return dest
 
 
@@ -157,7 +169,8 @@ def project_lock(root: Path):
                 import fcntl
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            raise RuntimeError("別のesyncが実行中です。終了後に再実行してください") from exc
+            raise RuntimeError(tr("別のesyncが実行中です。終了後に再実行してください",
+                                  "Another esync process is running. Wait for it to finish and try again.")) from exc
         try:
             yield
         finally:
@@ -178,7 +191,10 @@ def project_command(fn):
         with project_lock(root):
             if fn.__name__ != "run_restore" and (root / RECOVERY).exists():
                 pending = json.loads((root / RECOVERY).read_text(encoding="utf-8"))
-                raise RuntimeError(f"前回のローカル変更が未完了です。esync restore {pending['backup']} を実行してください")
+                raise RuntimeError(tr(
+                    "前回のローカル変更が未完了です。esync restore {0} を実行してください",
+                    "A previous local operation is incomplete. Run esync restore {0}.",
+                ).format(pending['backup']))
             return fn(args, **kwargs)
     return wrapped
 
@@ -190,10 +206,11 @@ def snapshot(root: Path, paths: list[Path], reason: str, remote: dict | None = N
         try:
             relative = path.relative_to(root).as_posix()
         except ValueError as exc:
-            raise ValueError(f"バックアップ対象はプロジェクト内に配置してください: {path}") from exc
+            raise ValueError(tr("バックアップ対象はプロジェクト内に配置してください: {0}",
+                                "Backup sources must be within the project: {0}").format(path)) from exc
         path = safe_path(root, relative)
         if relative.split("/")[0] in (BACKUPS, ".elab-sync.lock", RECOVERY, ".elab-sync-operations"):
-            raise ValueError(f"バックアップ自身は対象にできません: {relative}")
+            raise ValueError(tr("バックアップ自身は対象にできません: {0}", "A backup cannot include itself: {0}").format(relative))
         if not any(path.is_relative_to(parent) for parent in selected):
             selected.append(path)
     backup_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
@@ -225,25 +242,25 @@ def snapshot(root: Path, paths: list[Path], reason: str, remote: dict | None = N
 
 def read_snapshot(root: Path, backup_id: str) -> dict:
     if Path(backup_id).name != backup_id or backup_id in ("", ".", ".."):
-        raise ValueError("バックアップIDが不正です")
+        raise ValueError(tr("バックアップIDが不正です", "Invalid backup ID."))
     base = safe_path(root, f"{BACKUPS}/{backup_id}")
     manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
     if manifest.get("version") != 1:
-        raise ValueError("未対応のバックアップ形式です")
+        raise ValueError(tr("未対応のバックアップ形式です", "Unsupported backup format."))
     roots = [safe_path(root, r["path"]) for r in manifest["roots"]]
     for path in roots:
         if path.relative_to(root.resolve()).parts[0] in (BACKUPS, RECOVERY, ".elab-sync.lock", ".elab-sync-operations"):
-            raise ValueError("復元対象が不正です")
+            raise ValueError(tr("復元対象が不正です", "Invalid restore path."))
     for name in [*manifest["files"], *manifest["directories"]]:
         path = safe_path(root, name)
         if not any(path.is_relative_to(r) for r in roots):
-            raise ValueError("復元対象がバックアップ範囲外です")
+            raise ValueError(tr("復元対象がバックアップ範囲外です", "Restore path outside the scope of this backup."))
     for item in manifest["files"].values():
         digest = item["sha256"]
         if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
-            raise ValueError("バックアップのハッシュが不正です")
+            raise ValueError(tr("バックアップのハッシュが不正です", "Invalid backup hash."))
         if hashlib.sha256((base / digest).read_bytes()).hexdigest() != digest:
-            raise ValueError("バックアップが破損しています")
+            raise ValueError(tr("バックアップが破損しています", "The backup is corrupted."))
     return manifest
 
 
@@ -251,14 +268,16 @@ def read_snapshot(root: Path, backup_id: str) -> dict:
 def local_transaction(root: Path, paths: list[Path], reason: str, *, recovering=False):
     root = root.resolve()
     if (root / RECOVERY).exists() and not recovering:
-        raise RuntimeError("未完了のローカル変更をrestoreしてから再実行してください")
+        raise RuntimeError(tr("未完了のローカル変更をrestoreしてから再実行してください",
+                              "Restore the incomplete local changes before trying again."))
     backup_id = snapshot(root, paths, reason)
     write_json(root / RECOVERY, {"backup": backup_id})
-    progress(f"  バックアップ: {backup_id}")
+    progress(tr("  バックアップ: {0}", "  Backup: {0}").format(backup_id))
     try:
         yield backup_id
     except BaseException:
-        progress(f"  未完了の変更があります。esync restore {backup_id} で復旧してください")
+        progress(tr("  未完了の変更があります。esync restore {0} で復旧してください",
+                    "  An operation is incomplete. Run esync restore {0} to recover.").format(backup_id))
         raise
     else:
         (root / RECOVERY).unlink()
@@ -290,7 +309,7 @@ def _pin_windows_directory(directory):
     handle = _winapi.CreateFile(str(directory), 1, 1, 0, 3, 0x00200000 | 0x02000000, 0)
     try:
         if directory.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise ValueError(f"再解析ポイントは復元対象外です: {directory}")
+            raise ValueError(tr("再解析ポイントは復元対象外です: {0}", "Cannot restore a reparse point: {0}").format(directory))
         yield
     finally:
         _winapi.CloseHandle(handle)
@@ -311,7 +330,7 @@ def _clear_for_restore(root, path, held, directories):
                 return
             if not stat.S_ISDIR(mode):
                 if stat.S_ISLNK(mode):
-                    raise ValueError(f"シンボリックリンクは復元対象外です: {target}")
+                    raise ValueError(tr("シンボリックリンクは復元対象外です: {0}", "Cannot restore a symbolic link: {0}").format(target))
                 os.unlink(target.name, dir_fd=parent_fd)
                 return
             child_fd = os.open(target.name, flags, dir_fd=parent_fd)
@@ -343,7 +362,7 @@ def _clear_for_restore(root, path, held, directories):
         except FileNotFoundError:
             return
         if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise ValueError(f"再解析ポイントは復元対象外です: {target}")
+            raise ValueError(tr("再解析ポイントは復元対象外です: {0}", "Cannot restore a reparse point: {0}").format(target))
         if stat.S_ISDIR(info.st_mode):
             with _pin_windows_directory(target):
                 for child in target.iterdir():
@@ -369,27 +388,35 @@ def restore(root: Path, backup_id: str, dry_run: bool = False) -> list[dict]:
     root = root.resolve()
     pending_path = root / RECOVERY
     if pending_path.exists() and json.loads(pending_path.read_text(encoding="utf-8"))["backup"] != backup_id:
-        raise ValueError("まず未完了の変更に対応するバックアップをrestoreしてください")
+        raise ValueError(tr("まず未完了の変更に対応するバックアップをrestoreしてください",
+                            "First restore the backup associated with the incomplete operation."))
     manifest = read_snapshot(root, backup_id)
     paths = [safe_path(root, entry["path"]) for entry in manifest["roots"]]
     export_path = root / BACKUPS / f"{backup_id}-remote.json"
     for entry in manifest["roots"]:
-        progress(f"  復元対象: {entry['path']} ({entry['kind']})")
+        progress(tr("  復元対象: {0} ({1})", "  Restore: {0} ({1})").format(entry['path'], entry['kind']))
     if manifest.get("remote") is not None:
-        progress(f"  リモート退避データの取り出し: {export_path}")
+        progress(tr("  リモート退避データの取り出し: {0}", "  Export saved remote data: {0}").format(export_path))
     directories = {root / name for name in manifest["directories"]}
     held = _held_documents(paths)
     for name in manifest["files"]:
         destination = root / name
         if any(p != destination and p.is_relative_to(destination) for p in held):
-            raise ValueError(f"別マウントの退避場所と復元するファイルが重なっています: {name}")
+            raise ValueError(tr("別マウントの退避場所と復元するファイルが重なっています: {0}",
+                                "A restore path overlaps a saved copy on another mount: {0}").format(name))
     if dry_run:
         return manifest["roots"]
     # Preserve everything currently present before restoring an earlier state.
     with local_transaction(root, paths, f"restore:{backup_id}", recovering=True) as saved:
-        progress(f"  復元直前のファイル一覧: {root / BACKUPS / saved / 'manifest.json'}")
-        progress("  個別に取り出すには、files にある元のパスの sha256 と同名のファイルを、"
-                 "この一覧と同じディレクトリから別の場所にコピーしてください。")
+        progress(tr(
+            "  復元直前のファイル一覧: {0}",
+            "  File manifest from immediately before the restore: {0}",
+        ).format(root / BACKUPS / saved / 'manifest.json'))
+        progress(tr(
+            "  個別に取り出すには、files にある元のパスの sha256 と同名のファイルを、この一覧と同じディレクトリから別の場所にコピーしてください。",
+            "  To recover one file, find the sha256 for its original path under files. Copy the file "
+            "named with that hash from the manifest directory to a separate location.",
+        ))
         for path in paths:
             _clear_for_restore(root, path, held, directories)
         for name in manifest["directories"]:

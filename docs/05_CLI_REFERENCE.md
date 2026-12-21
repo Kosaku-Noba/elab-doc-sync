@@ -1,6 +1,16 @@
 # CLI リファレンス
 
+[English](en/05_CLI_REFERENCE.md) | 日本語
+
 → [設定ファイル](04_CONFIGURATION.md) | [API リファレンス](06_API_REFERENCE.md)
+
+## 表示言語
+
+`esync --lang en status` のように、サブコマンドの前で `--lang en`・`--lang ja`・`--lang auto` を指定します。MCP サーバーも同じオプションに対応します。引数を省略した場合は環境変数 `ESYNC_LANG` を使い、未指定なら自動判定します。
+
+自動判定では `LC_ALL`、`LC_MESSAGES`、`LANG`、システムのロケールの順で確認し、日本語環境では日本語、それ以外では英語を使います。引数の `--lang auto` は `ESYNC_LANG` より優先されます。VS Code 拡張はエディターの表示言語を CLI に渡します。
+
+本文、タイトル、タグ、ファイル名、設定キーは翻訳しません。JSON の `state`、`status` の `remote_changes`（変更項目名）、競合マーカーは互換性のため従来の表記を維持します。メッセージや次の操作の案内は表示言語に従います。
 
 ## コマンド一覧
 

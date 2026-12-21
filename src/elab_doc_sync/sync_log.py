@@ -4,6 +4,8 @@ import json
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
+from .i18n import tr
+
 JST = timezone(timedelta(hours=9))
 DEFAULT_LOG_PATH = ".elab-sync-ids/sync-log.jsonl"
 
@@ -58,7 +60,7 @@ def read_log(log_path: Path, limit: int = 20) -> list[dict]:
 def format_log(entries: list[dict]) -> str:
     """Format log entries for display."""
     if not entries:
-        return "同期ログはまだありません"
+        return tr("同期ログはまだありません", "No sync history yet.")
     lines = []
     for e in entries:
         ts = e.get("timestamp", "?")
@@ -67,7 +69,7 @@ def format_log(entries: list[dict]) -> str:
         eid = e.get("entity_id", "?")
         entity = e.get("entity", "?")
         files = e.get("files", [])
-        file_str = f" ({len(files)}件)" if files else ""
-        entity_label = "実験ノート" if entity == "experiments" else "リソース"
+        file_str = tr(" ({0}件)", " (files: {0})").format(len(files)) if files else ""
+        entity_label = tr("実験ノート", "Experiment") if entity == "experiments" else tr("リソース", "Resource")
         lines.append(f"  {ts}  {action:<5} [{target}] {entity_label} #{eid}{file_str}")
     return "\n".join(lines)

@@ -6,6 +6,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 import yaml
+from .i18n import tr
 from .safety import atomic_write
 
 
@@ -92,14 +93,16 @@ def _parse_links(raw) -> dict[str, list[int]]:
     if raw is None:
         return {}
     if not isinstance(raw, dict):
-        _abort("linksは experiments / items（resources）をキーにしたID一覧で指定してください")
+        _abort(tr("linksは experiments / items（resources）をキーにしたID一覧で指定してください",
+                  "Set links to a mapping of experiments or items (resources) to lists of IDs."))
     links: dict[str, set[int]] = {}
     for key, ids in raw.items():
         link_type = "items" if key in ("resources", "resource") else key
         if link_type not in ("items", "experiments"):
-            _abort(f"linksのキーはexperiments・items・resourcesのいずれかを指定してください（現在: {key!r}）")
+            _abort(tr("linksのキーはexperiments・items・resourcesのいずれかを指定してください（現在: {0!r}）",
+                      "Keys in links must be experiments, items or resources (got {0!r}).").format(key))
         if not isinstance(ids, list) or any(isinstance(i, bool) or not isinstance(i, int) or i <= 0 for i in ids):
-            _abort(f"links.{key}は正の整数IDのリストで指定してください")
+            _abort(tr("links.{0}は正の整数IDのリストで指定してください", "links.{0} must be a list of positive integer IDs.").format(key))
         links.setdefault(link_type, set()).update(ids)
     return {k: sorted(v) for k, v in links.items() if v}
 
@@ -117,14 +120,21 @@ def _parse_api_key_env(section: dict, where: str) -> str | None:
     name = section["api_key_env"]
     if name is None or (isinstance(name, str) and not name.strip()):
         _abort(
-            f"{where}.api_key_env が空です\n"
-            "→ 環境変数の名前を指定するか、api_key_env の行を削除してください"
-            "（空のままでは ELABFTW_API_KEY や api_key には切り替わりません）"
+            tr(
+                "{0}.api_key_env が空です\n"
+                "→ 環境変数の名前を指定するか、api_key_env の行を削除してください（空のままでは ELABFTW_API_KEY や api_key には切り替わりません）",
+                "{0}.api_key_env is empty.\n"
+                "→ Specify an environment variable name or remove the api_key_env line. An empty value "
+                "disables fallback to ELABFTW_API_KEY and api_key.",
+            ).format(where)
         )
     if not isinstance(name, str) or not _ENV_NAME_RE.match(name.strip()):
         _abort(
-            f"{where}.api_key_env には環境変数の名前を指定してください"
-            "（英数字とアンダースコア。キーの値そのものは書かないでください）"
+            tr(
+                "{0}.api_key_env には環境変数の名前を指定してください（英数字とアンダースコア。キーの値そのものは書かないでください）",
+                "Set {0}.api_key_env to an environment variable name using letters, digits and "
+                "underscores. Do not put the API key itself here.",
+            ).format(where)
         )
     return name.strip()
 
@@ -136,9 +146,13 @@ def _resolve_api_key_env(name: str) -> str:
 
 def _missing_api_key_env_message(name: str, where: str) -> str:
     return (
-        f"{where} の api_key_env に指定された環境変数 {name} が設定されていないか、空です\n"
-        f"→ 環境変数 {name} に API キーを設定してください"
-        "（api_key_env を指定したときは ELABFTW_API_KEY や api_key には切り替えません）"
+        tr(
+            "{0} の api_key_env に指定された環境変数 {1} が設定されていないか、空です\n"
+            "→ 環境変数 {1} に API キーを設定してください（api_key_env を指定したときは ELABFTW_API_KEY や api_key には切り替えません）",
+            "Environment variable {1} specified by api_key_env in {0} is unset or empty.\n"
+            "→ Set {1} to your API key. Specifying api_key_env disables fallback to ELABFTW_API_KEY and "
+            "api_key.",
+        ).format(where, name)
     )
 
 
@@ -148,7 +162,10 @@ def profile_connection(profile: "ProfileConfig") -> tuple[str, str, bool]:
     api_key_env を指定したのに環境変数が無い・空のときは ValueError（キーの値は含めない）。
     """
     if profile.api_key_env and not profile.api_key:
-        raise ValueError(_missing_api_key_env_message(profile.api_key_env, f"プロファイル '{profile.name}'"))
+        raise ValueError(_missing_api_key_env_message(profile.api_key_env, tr(
+            "プロファイル '{0}'",
+            "profile '{0}'",
+        ).format(profile.name)))
     return profile.url, profile.api_key, profile.verify_ssl
 
 
@@ -186,11 +203,12 @@ def _parse_title_map(raw) -> dict[str, str]:
     if raw is None:
         return {}  # 要件 2.3: 未指定は空 dict
     if not isinstance(raw, dict):
-        _abort("title_mapはファイル名をキー・タイトルを値にしたマッピングで指定してください")  # 要件 2.4
+        _abort(tr("title_mapはファイル名をキー・タイトルを値にしたマッピングで指定してください", "Set title_map to a mapping of filenames to titles."))  # 要件 2.4
     result: dict[str, str] = {}
     for key, value in raw.items():
         if not isinstance(key, str) or not isinstance(value, str) or not value.strip():
-            _abort("title_mapのキーとタイトルは文字列で、タイトルは空にできません")  # 要件 2.5
+            _abort(tr("title_mapのキーとタイトルは文字列で、タイトルは空にできません",
+                      "title_map keys and titles must be strings. Titles cannot be empty."))  # 要件 2.5
         result[key] = value
     return result
 
@@ -224,25 +242,25 @@ def load_config(config_path: Path) -> Config:
     try:
         return read_config(config_path)
     except ConfigError as exc:
-        print(f"エラー: {exc}", file=sys.stderr)
+        print(tr("エラー: {0}", "Error: {0}").format(exc), file=sys.stderr)
         raise SystemExit(2) from None
 
 
 def read_config(config_path: Path) -> Config:
     if not config_path.exists():
         _abort(
-            f"設定ファイルが見つかりません: {config_path}\n"
-            "→ 'elab-doc-sync init' で作成できます"
+            tr("設定ファイルが見つかりません: {0}\n→ 'elab-doc-sync init' で作成できます",
+               "Configuration file not found: {0}\n→ Run 'elab-doc-sync init' to create one.").format(config_path)
         )
 
     try:
         raw = yaml.safe_load(_read_yaml_text(config_path))
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
-        location = f"（{mark.line + 1}行目、{mark.column + 1}列目）" if mark else ""
-        _abort(f"YAMLの形式が不正です{location}")
+        location = tr("（{0}行目、{1}列目）", " (line {0}, column {1})").format(mark.line + 1, mark.column + 1) if mark else ""
+        _abort(tr("YAMLの形式が不正です{0}", "Invalid YAML{0}").format(location))
     if not isinstance(raw, dict):
-        _abort("設定ファイルはYAMLのマッピング形式で記述してください")
+        _abort(tr("設定ファイルはYAMLのマッピング形式で記述してください", "The configuration must be a YAML mapping."))
 
     # profiles セクションをパース
     profiles = _parse_profiles(raw)
@@ -280,8 +298,12 @@ def read_config(config_path: Path) -> Config:
     # 接続先 URL の形を確かめる。不正な URL は認証情報ごとエラー文や JSON に出かねないので、値は表示しない。
     for profile in profiles.values():
         if profile.url and not _valid_server_url(profile.url):
-            _abort(f"プロファイル '{profile.name}' の url が不正です\n"
-                   "→ https://elab.example.com のように、http:// または https:// から始まる URL を指定してください")
+            _abort(tr(
+                "プロファイル '{0}' の url が不正です\n"
+                "→ https://elab.example.com のように、http:// または https:// から始まる URL を指定してください",
+                "Invalid URL in profile '{0}'.\n"
+                "→ Use a URL starting with http:// or https://, e.g. https://elab.example.com.",
+            ).format(profile.name))
 
     # url / api_key のバリデーション（default プロファイルベース）
     default_profile = profiles.get("default")
@@ -289,8 +311,10 @@ def read_config(config_path: Path) -> Config:
         # profiles に何らかの定義があればURL未設定エラーを出さない
         if not profiles:
             _abort(
-                "eLabFTW の URL が設定されていません\n"
-                "→ .elab-sync.yaml の elabftw.url を確認してください"
+                tr(
+                    "eLabFTW の URL が設定されていません\n→ .elab-sync.yaml の elabftw.url を確認してください",
+                    "The eLabFTW URL is missing.\n→ Check elabftw.url in .elab-sync.yaml.",
+                )
             )
         # profiles があるが default がない場合、最初のプロファイルを使う
         default_profile = next(iter(profiles.values()))
@@ -304,35 +328,45 @@ def read_config(config_path: Path) -> Config:
 
     if not api_key and default_profile.api_key_env:
         _abort(_missing_api_key_env_message(
-            default_profile.api_key_env, f"プロファイル '{default_profile.name}'"))
+            default_profile.api_key_env, tr("プロファイル '{0}'", "profile '{0}'").format(default_profile.name)))
     if not api_key:
         _abort(
-            "API キーが設定されていません\n"
-            "→ .elab-sync.yaml の elabftw.api_key に設定するか、\n"
-            "  api_key_env に環境変数の名前を指定するか、\n"
-            '  環境変数を設定してください: export ELABFTW_API_KEY="your_key"'
+            tr(
+                "API キーが設定されていません\n"
+                "→ .elab-sync.yaml の elabftw.api_key に設定するか、\n"
+                "  api_key_env に環境変数の名前を指定するか、\n"
+                "  環境変数を設定してください: export ELABFTW_API_KEY=\"your_key\"",
+                "No API key configured.\n"
+                "→ Set elabftw.api_key in .elab-sync.yaml, use api_key_env to name an environment variable,\n"
+                "  or set the environment variable directly: export ELABFTW_API_KEY=\"your_key\"",
+            )
         )
 
     targets_raw = raw.get("targets", [])
     if not isinstance(targets_raw, list):
-        _abort("targetsはリスト形式で指定してください")
+        _abort(tr("targetsはリスト形式で指定してください", "targets must be a list."))
     targets = []
     for t in targets_raw:
         if not isinstance(t, dict) or not isinstance(t.get("docs_dir"), str) or not t["docs_dir"].strip():
-            _abort("各ターゲットにはdocs_dirが必要です")
+            _abort(tr("各ターゲットにはdocs_dirが必要です", "Every target requires docs_dir."))
         mode = t.get("mode", "each")
         if mode != "each":
-            _abort("v1.0ではeachのみ対応します。merge設定の移行手順は docs/13_MIGRATION_V1.md を参照してください")
+            _abort(tr(
+                "v1.0ではeachのみ対応します。merge設定の移行手順は docs/13_MIGRATION_V1.md を参照してください",
+                "Only each mode is supported as of v1.0. See docs/en/13_MIGRATION_V1.md to migrate from "
+                "merge mode.",
+            ))
         entity = t.get("entity", "items")
         # resources は items のエイリアス（eLabFTW Web UI の表示名）
         if entity in ("resources", "resource"):
             entity = "items"
         if entity not in ("items", "experiments"):
-            _abort("entityはitemsまたはexperimentsを指定してください")
+            _abort(tr("entityはitemsまたはexperimentsを指定してください", "entity must be items or experiments."))
         title = t.get("title", "")
         body_format = t.get("body_format", BODY_FORMAT_DEFAULT)
         if body_format not in ("md", "html"):
-            _abort(f"body_format は 'md' または 'html' を指定してください（現在: {body_format!r}）")
+            _abort(tr("body_format は 'md' または 'html' を指定してください（現在: {0!r}）",
+                      "body_format must be 'md' or 'html' (got {0!r}).").format(body_format))
         # id_file のデフォルト: docs_dir からユニークなサブディレクトリを生成
         # これにより mapping.json / hash ファイルもターゲットごとに分離される
         # 例: docs_dir="elab_docs" → ".elab-sync-ids/elab_docs/default.id"
@@ -361,8 +395,8 @@ def read_config(config_path: Path) -> Config:
 
     if not targets:
         _abort(
-            "同期ターゲットが定義されていません\n"
-            "→ .elab-sync.yaml の targets を確認してください"
+            tr("同期ターゲットが定義されていません\n→ .elab-sync.yaml の targets を確認してください",
+               "No sync targets defined.\n→ Check targets in .elab-sync.yaml.")
         )
 
     return Config(url=url, api_key=api_key, verify_ssl=verify_ssl,
@@ -391,7 +425,7 @@ def profile_for_target(config: Config, target: TargetConfig):
     if target.profile != "default":
         profile = config.profiles.get(target.profile)
         if not profile:
-            raise ValueError(f"接続プロファイルが見つかりません: {target.profile}")
+            raise ValueError(tr("接続プロファイルが見つかりません: {0}", "Connection profile not found: {0}").format(target.profile))
         return profile
 
     # team が指定されている場合、profiles から対応するものを探す
@@ -401,8 +435,10 @@ def profile_for_target(config: Config, target: TargetConfig):
                 return profile
         # team 指定があるが対応するプロファイルが見つからない場合はエラー情報を出す
         print(
-            f"警告: ターゲット '{target.docs_dir}' の team '{target.team}' に対応する"
-            f"プロファイルが見つかりません。default プロファイルを使用します。",
+            tr(
+                "警告: ターゲット '{0}' の team '{1}' に対応するプロファイルが見つかりません。default プロファイルを使用します。",
+                "Warning: No profile matches team '{1}' for target '{0}'. Using the default profile.",
+            ).format(target.docs_dir, target.team),
             file=sys.stderr,
         )
 

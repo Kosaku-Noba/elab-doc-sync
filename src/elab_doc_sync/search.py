@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
+from .i18n import tr
+
 ENTITY_TYPES = ("items", "experiments")
 ORDER_CHOICES = ("date", "lastchange", "title", "id", "cat", "status", "user", "rating", "customid", "comment")
 SCOPE_VALUES = {"mine": 1, "team": 2, "all": 3}
@@ -58,13 +60,14 @@ def parse_date(value: str | None, option: str) -> _dt.date | None:
     try:
         return _dt.date.fromisoformat(value)
     except ValueError:
-        raise ValueError(f"{option} は YYYY-MM-DD 形式で指定してください: {value}") from None
+        raise ValueError(tr("{0} は YYYY-MM-DD 形式で指定してください: {1}",
+                            "{0} requires a date in YYYY-MM-DD format (got {1}).").format(option, value)) from None
 
 
 def _quote(value: str, option: str) -> str:
     """Quote a value for the extended query. % and _ are escaped to match literally."""
     if any(c in value for c in "\n\r\f"):
-        raise ValueError(f"{option} に改行は使えません")
+        raise ValueError(tr("{0} に改行は使えません", "{0} cannot contain line breaks.").format(option))
     escaped = value.replace('"', '\\"').replace("%", "\\%").replace("_", "\\_")
     return f'"{escaped}"'
 
@@ -79,9 +82,10 @@ def _as_id(value: str | None) -> int | None:
 def build_params(query: SearchQuery, my_userid: int | None) -> dict:
     """Build request params shared by items and experiments (without limit/offset)."""
     if query.since and query.until and query.since > query.until:
-        raise ValueError("--since が --until より後になっています")
+        raise ValueError(tr("--since が --until より後になっています", "--since must not be later than --until."))
     if query.updated_since and query.updated_until and query.updated_since > query.updated_until:
-        raise ValueError("--updated-since が --updated-until より後になっています")
+        raise ValueError(tr("--updated-since が --updated-until より後になっています",
+                            "--updated-since must not be later than --updated-until."))
     params: dict = {}
     extended: list[str] = []
     owners: list[int] = []
@@ -90,7 +94,7 @@ def build_params(query: SearchQuery, my_userid: int | None) -> dict:
     if query.author is not None:
         author = query.author.strip()
         if not author:
-            raise ValueError("--author が空です")
+            raise ValueError(tr("--author が空です", "--author cannot be empty."))
         if author == "me":
             owners.append(_require_userid(my_userid))
         elif _as_id(author) is not None:
@@ -102,7 +106,8 @@ def build_params(query: SearchQuery, my_userid: int | None) -> dict:
         owners.append(_require_userid(my_userid))
     if len(set(owners)) > 1:
         # owner=1,2 would be an OR on the server; both conditions cannot hold
-        raise ValueError("--author と --scope mine で別のユーザーを指定しています")
+        raise ValueError(tr("--author と --scope mine で別のユーザーを指定しています",
+                            "--author and --scope mine refer to different users."))
     if owners:
         params["owner"] = str(owners[0])
     if query.scope:
@@ -120,8 +125,11 @@ def build_params(query: SearchQuery, my_userid: int | None) -> dict:
         if _as_id(value) is not None:
             if len(query.entities) > 1:
                 # Category/status ids are defined separately for items and experiments
-                raise ValueError(f"{option} を ID で指定するときは --entity items または experiments を指定してください"
-                                 f"（名前なら --entity all でも使えます）")
+                raise ValueError(tr(
+                    "{0} を ID で指定するときは --entity items または experiments を指定してください（名前なら --entity all でも使えます）",
+                    "When specifying {0} by ID, use --entity items or --entity experiments. Names also "
+                    "work with --entity all.",
+                ).format(option))
             params[param] = str(_as_id(value))
         else:
             extended.append(f"{keyword}:s:{_quote(value, option)}")
@@ -142,7 +150,8 @@ def build_params(query: SearchQuery, my_userid: int | None) -> dict:
 
 def _require_userid(userid: int | None) -> int:
     if not userid:
-        raise ValueError("現在のユーザー ID を取得できませんでした（esync whoami で接続を確認してください）")
+        raise ValueError(tr("現在のユーザー ID を取得できませんでした（esync whoami で接続を確認してください）",
+                            "Could not retrieve the current user ID. Check the connection with esync whoami."))
     return int(userid)
 
 
@@ -218,9 +227,9 @@ def search(client, query: SearchQuery) -> dict:
     truncated means the scan limit was reached, so matching entries may be missing.
     """
     if query.limit < 1:
-        raise ValueError("--limit は 1 以上を指定してください")
+        raise ValueError(tr("--limit は 1 以上を指定してください", "--limit must be at least 1."))
     if query.offset < 0:
-        raise ValueError("--offset は 0 以上を指定してください")
+        raise ValueError(tr("--offset は 0 以上を指定してください", "--offset must be at least 0."))
     needs_user = query.author == "me" or query.scope in ("mine", "team")
     user = client.get_user_info() if needs_user else {}
     params = build_params(query, user.get("userid"))
@@ -229,7 +238,10 @@ def search(client, query: SearchQuery) -> dict:
         # eLabFTW only restricts scope=2 to the team when the user's own preference is "team"
         team_id = user.get("team")
         if not team_id:
-            raise ValueError("現在のチームを取得できないため --scope team で絞り込めません（esync whoami で確認してください）")
+            raise ValueError(tr(
+                "現在のチームを取得できないため --scope team で絞り込めません（esync whoami で確認してください）",
+                "Could not determine the current team for --scope team. Check with esync whoami.",
+            ))
     merge = len(query.entities) > 1
     client_filter = bool(query.updated_since or query.updated_until or team_id)
     # Without merging or client-side filtering, the server offset can be used directly
@@ -357,46 +369,55 @@ def to_record(entity_type: str, entity: dict, base_url: str, local: Path | None,
     return record
 
 
-TRUNCATED_WARNING = (f"  ⚠ 種別ごとに {MAX_SCAN:,} 件まで確認して打ち切りました。"
-                     "条件に合う記事が他にもある可能性があります。条件を絞ってください")
+def _truncated_warning() -> str:
+    return tr(
+        "  ⚠ 種別ごとに {0:,} 件まで確認して打ち切りました。条件に合う記事が他にもある可能性があります。条件を絞ってください",
+        "  ⚠ Stopped after scanning up to {0:,} entries per type. More entries may match. Narrow your search.",
+    ).format(MAX_SCAN)
 
 
 def format_text(records: list[dict], has_more: bool, next_offset: int | None,
                 truncated: bool = False, target: str | None = None) -> str:
     if not records:
-        return "\n".join(["  該当する記事はありません"] + ([TRUNCATED_WARNING] if truncated else []))
+        return "\n".join([tr("  該当する記事はありません", "  No matching entries.")] + ([_truncated_warning()] if truncated else []))
     lines = []
     for r in records:
-        label = "実験ノート" if r["entity"] == "experiments" else "リソース"
-        lines.append(f"  [{label}] #{r['id']}: {r['title'] or '無題'}")
-        info = [f"作成者: {r['author'] or '不明'}", f"日付: {r['date'] or '-'}"]
+        label = tr("実験ノート", "Experiment") if r["entity"] == "experiments" else tr("リソース", "Resource")
+        lines.append(f"  [{label}] #{r['id']}: {r['title'] or tr('無題', 'Untitled')}")
+        info = [
+            tr("作成者: {0}", "Author: {0}").format(r["author"] or tr("不明", "Unknown")),
+            tr("日付: {0}", "Date: {0}").format(r["date"] or "-"),
+        ]
         if r["modified_at"]:
-            info.append(f"更新: {str(r['modified_at'])[:16]}")
+            info.append(tr("更新: {0}", "Updated: {0}").format(str(r['modified_at'])[:16]))
         lines.append("    " + " / ".join(info))
         meta = []
         if r["category"]["title"]:
-            meta.append(f"カテゴリ: {r['category']['title']}")
+            meta.append(tr("カテゴリ: {0}", "Category: {0}").format(r['category']['title']))
         if r["status"]["title"]:
-            meta.append(f"ステータス: {r['status']['title']}")
+            meta.append(tr("ステータス: {0}", "Status: {0}").format(r['status']['title']))
         if r["tags"]:
-            meta.append(f"タグ: {', '.join(r['tags'])}")
+            meta.append(tr("タグ: {0}", "Tags: {0}").format(', '.join(r['tags'])))
         if meta:
             lines.append("    " + " / ".join(meta))
         if r["local_path"]:
-            lines.append(f"    ローカル: {r['local_path']}")
+            lines.append(tr("    ローカル: {0}", "    Local: {0}").format(r['local_path']))
         if r.get("body") is not None:
             body = r["body"].strip()
-            preview = body if len(body) <= BODY_PREVIEW else body[:BODY_PREVIEW] + "…（全文は --json --body）"
+            preview = body if len(body) <= BODY_PREVIEW else body[:BODY_PREVIEW] + tr(
+                "…（全文は --json --body）",
+                "… (use --json --body for the full text)",
+            )
             lines.extend("    | " + line for line in (preview.splitlines() or [""]))
     lines.append("")
-    summary = f"  {len(records)} 件表示"
+    summary = tr("  {0} 件表示", "  Results shown: {0}").format(len(records))
     if has_more and next_offset is not None:
-        summary += f"（続きは --offset {next_offset}）"
+        summary += tr("（続きは --offset {0}）", " (continue with --offset {0})").format(next_offset)
     lines.append(summary)
     if truncated:
-        lines.append(TRUNCATED_WARNING)
+        lines.append(_truncated_warning())
     for entity_type in ENTITY_TYPES:
         ids = [r["id"] for r in records if r["entity"] == entity_type and not r["local_path"]]
         if ids:
-            lines.append("  → 取得: " + pull_command(ids, entity_type, target))
+            lines.append(tr("  → 取得: ", "  → Pull: ") + pull_command(ids, entity_type, target))
     return "\n".join(lines)

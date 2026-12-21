@@ -1,5 +1,7 @@
 # v1.0への移行と復旧
 
+[English](en/13_MIGRATION_V1.md) | 日本語
+
 → [同期エンジン](07_SYNC_ENGINE.md) | [リリース検証](14_RELEASE_VALIDATION.md)
 
 ## 変更される動作

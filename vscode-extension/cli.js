@@ -1,4 +1,5 @@
 const vscode = require('vscode');
+const { t, language } = require('./i18n').forLanguage(vscode.env.language);
 const { spawn } = require('node:child_process');
 
 // 記事の取り込み先の照合と一括取得の競合チェックを使う。
@@ -50,7 +51,7 @@ function createRunner(executable, log, defaultTimeout) {
             const group = process.platform !== 'win32';
             const child = spawn(executable(), args, {
                 cwd: folder.uri.fsPath,
-                env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+                env: { ...process.env, PYTHONIOENCODING: 'utf-8', ESYNC_LANG: language },
                 stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
                 windowsHide: true,
                 detached: group,
@@ -82,8 +83,7 @@ function createRunner(executable, log, defaultTimeout) {
                 reject(error);
             };
             const timer = timeout > 0 ? setTimeout(() => stop(Object.assign(new Error(
-                'esync ' + args[0] + ' が ' + Math.round(timeout / 1000) + ' 秒以内に終わらなかったため中止しました。'
-                + '設定 esync.timeoutSeconds で待ち時間を変更できます。'), { timedOut: true })), timeout) : undefined;
+                t('cli.timeout', args[0], Math.round(timeout / 1000))), { timedOut: true })), timeout) : undefined;
             const cancel = token?.onCancellationRequested(() => stop(new vscode.CancellationError()));
             child.stdout.setEncoding('utf8').on('data', data => { stdout += data; });
             child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
@@ -91,7 +91,7 @@ function createRunner(executable, log, defaultTimeout) {
                 if (settled) return;
                 finish();
                 reject(error.code === 'ENOENT'
-                    ? new Error('esync を起動できません。設定 esync.executable で実行ファイルを指定してください。')
+                    ? new Error(t('cli.missing'))
                     : error);
             });
             if (options.input !== undefined) {
@@ -103,7 +103,7 @@ function createRunner(executable, log, defaultTimeout) {
             child.on('close', (code, signal) => {
                 if (settled) return;
                 finish();
-                if (signal) reject(new Error('esync が中断されました (' + signal + ')'));
+                if (signal) reject(new Error(t('cli.interrupted', signal)));
                 else resolve({ code, stdout, stderr });
             });
         });
@@ -121,15 +121,13 @@ async function checkVersion(run, folder) {
         result = await run(folder, ['--version'], { timeout: versionTimeout });
     } catch (error) {
         if (!error.timedOut) throw error;
-        return 'esync --version が ' + versionTimeout / 1000 + ' 秒以内に応答しませんでした。'
-            + '設定 esync.executable の実行ファイルをターミナルで `--version` を付けて実行し、応答するか確認してください。';
+        return t('cli.versionTimeout', versionTimeout / 1000);
     }
     const text = (result.stdout + result.stderr).trim();
     const version = result.code === 0 ? parseVersion(text) : undefined;
-    if (!version) return 'esync CLI の版を確認できませんでした（' + (text || '出力なし') + '）。';
+    if (!version) return t('cli.unknownVersion', text || t('cli.empty'));
     if (compareVersions(version, /** @type {number[]} */ (parseVersion(minimumVersion))) < 0) {
-        return 'esync CLI ' + version.join('.') + ' は古いため、この拡張では使えません。'
-            + minimumVersion + ' 以降に更新してください。';
+        return t('cli.outdated', version.join('.'), minimumVersion);
     }
 }
 

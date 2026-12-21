@@ -1,5 +1,6 @@
 const { articleGroups } = require('./articles');
 const vscode = require('vscode');
+const { t, stateLabel, remoteLabel, entityLabel } = require('./i18n').forLanguage(vscode.env.language);
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
@@ -18,21 +19,21 @@ function messageItem(message, detail) {
     item.tooltip = detail || message;
     item.iconPath = new vscode.ThemeIcon('info');
     if (message === recoveryNotice) {
-        item.command = { command: 'esync.showBackups', title: 'バックアップの一覧を表示' };
-        item.tooltip = 'クリックで esync backup list の結果を出力「esync」に表示';
+        item.command = { command: 'esync.showBackups', title: t('command.showBackups') };
+        item.tooltip = t('status.backupTooltip');
     }
     return item;
 }
 
-const recoveryNotice = '復旧待ちのローカル変更があります。esync backup list で確認してください。';
+const recoveryNotice = t('sync.recovery');
 
 async function readStatus(folder, run) {
     const result = await run(folder, ['status', '--json']);
     if (result.code !== 0 && !(result.code === 1 && result.stdout.trim())) {
         if (result.stderr.includes('unrecognized arguments: --json')) {
-            throw new Error('status --json に対応した esync CLI をインストールしてください。');
+            throw new Error(t('status.version'));
         }
-        throw new Error(result.stderr.trim() || '同期状態を取得できませんでした。');
+        throw new Error(result.stderr.trim() || t('status.failed'));
     }
     const { documents, recovery_pending } = JSON.parse(result.stdout);
     const notices = [];
@@ -43,7 +44,7 @@ async function readStatus(folder, run) {
 
 /** 前回取得した値であることを示す。既に付いていれば重ねない。 @param {string} text */
 function previous(text) {
-    return text.endsWith('（前回取得）') ? text : text + '（前回取得）';
+    return text.endsWith(t('status.stale')) ? text : text + t('status.stale');
 }
 
 // 改名元の候補（ローカルにない記事）の集合。変わると、文書が引き継ぐ記事 ID も変わりうる。
@@ -55,11 +56,11 @@ function candidateSet(documents) {
 // eLabFTW 側の変更を取り込める状態と、どちらかを採用して解決する状態。
 const pullStates = ['取得待ち', '競合'];
 const sendStates = ['送信待ち', '未追跡', 'リネーム予定'];
-const assetActions = { add: '追加', replace: '差し替え', missing: 'ファイルなし', unverified: '内容未確認' };
+const assetActions = { add: t('asset.add'), replace: t('asset.replace'), missing: t('asset.missing'), unverified: t('asset.unverified') };
 const directions = {
     '送信待ち': 'Markdown → eLabFTW',
     '取得待ち': 'eLabFTW → Markdown',
-    '競合': '両方に変更あり',
+    '競合': t('status.both'),
 };
 
 /**
@@ -75,11 +76,11 @@ function documentItem(folder, doc) {
     const item = treeItem(doc.file);
     item.description = doc.path || doc.target;
     item.tooltip = [doc.target, doc.entity_id && '#' + doc.entity_id, doc.error,
-        ...doc.remote_changes, ...doc.next_actions].filter(Boolean).join('\n');
+        ...doc.remote_changes.map(remoteLabel), ...doc.next_actions].filter(Boolean).join('\n');
     if (doc.path) {
         item.resourceUri = vscode.Uri.file(path.resolve(folder.uri.fsPath, doc.path));
-        item.command = { command: 'vscode.open', title: '文書を開く', arguments: [item.resourceUri] };
-        item.contextValue = documentContext(doc.syncState || doc.state);
+        item.command = { command: 'vscode.open', title: t('doc.open'), arguments: [item.resourceUri] };
+        item.contextValue = documentContext(doc.state);
         item.folder = folder;
         item.doc = doc;
     }
@@ -98,16 +99,17 @@ function field(label, value) {
     return item;
 }
 
-function detailItems(folder, doc, reviewing) {
+function detailItems(folder, doc, reviewing, stale) {
     const source = documentItem(folder, doc);
-    const entity = doc.entity === 'items' ? 'リソース' : '実験ノート';
-    const id = doc.entity_id == null ? '未割り当て' : '#' + doc.entity_id;
+    const entity = entityLabel(doc.entity);
+    const id = doc.entity_id == null ? t('entry.unassigned') : '#' + doc.entity_id;
     const rows = [
-        field('同期状態（保存時点）', doc.state), field('送信先', doc.target + ' / ' + entity),
-        field('記事 ID', doc.idMessage || id),
+        field(t('status.saved'), stale ? previous(stateLabel(doc.state)) : stateLabel(doc.state)),
+        field(t('status.target'), doc.target + ' / ' + entity),
+        field(t('status.id'), doc.idMessage || id),
     ];
     if (doc.error) rows.push(messageItem(doc.error));
-    const state = doc.syncState || doc.state;
+    const state = doc.state;
     const command = (label, icon, name, tooltip) => {
         const item = treeItem(label);
         item.iconPath = new vscode.ThemeIcon(icon);
@@ -116,27 +118,27 @@ function detailItems(folder, doc, reviewing) {
         rows.push(item);
     };
     if (pullStates.includes(state)) {
-        command(state === '競合' ? '両方の変更をマージする' : 'eLabFTW から取り込む', 'cloud-download', 'esync.pull',
-            'eLabFTW の記事からこの Markdown に変更を取り込みます。対象の記事とファイルを確認してから実行します。');
+        command(state === '競合' ? t('status.merge') : t('command.pull'), 'cloud-download', 'esync.pull',
+            t('status.pullTooltip'));
     }
     if (!reviewing && sendStates.includes(state)) {
-        command('送信する変更を確認', 'diff', 'esync.previewFromPanel',
-            'この Markdown から eLabFTW に送る内容を比較します。送信は差分を確認した後に行います。');
+        command(t('status.reviewOutgoing'), 'diff', 'esync.previewFromPanel',
+            t('status.pushTooltip'));
     } else if (!reviewing) {
-        command('差分を確認', 'diff', 'esync.previewFromPanel', '保存した Markdown の差分を開きます。');
+        command(t('status.review'), 'diff', 'esync.previewFromPanel', t('status.reviewTooltip'));
     }
     if (state === '競合') {
-        command('ローカルの内容で eLabFTW を上書き', 'arrow-up', 'esync.adoptLocal', 'push --force。eLabFTW 側の変更は失われます。');
+        command(t('status.adoptLocal'), 'arrow-up', 'esync.adoptLocal', t('status.adoptLocalTooltip'));
     }
     if (state === '競合' || state === '競合マーカーあり') {
-        command('eLabFTW の内容でローカルを上書き', 'arrow-down', 'esync.adoptRemote', 'pull --force。ローカルの変更は失われます。');
+        command(t('status.adoptRemote'), 'arrow-down', 'esync.adoptRemote', t('status.adoptRemoteTooltip'));
     }
     if (state === '競合マーカーあり') {
-        rows.push(messageItem('競合マーカーを解消して保存してから、差分を確認して push してください。'));
+        rows.push(messageItem(t('status.resolve')));
     }
     if (doc.url && doc.entity_id != null) {
-        command("eLabFTW の記事を横に開く", "open-preview", "esync.openArticleBeside", doc.url);
-        command("eLabFTW で開く", "link-external", "esync.openArticle", doc.url);
+        command(t('command.openArticleBeside'), "open-preview", "esync.openArticleBeside", doc.url);
+        command(t('command.openArticle'), "link-external", "esync.openArticle", doc.url);
         if (doc.selector) rows.push(...articleGroups(folder, doc));
     }
     return rows;
@@ -148,35 +150,34 @@ function detailItems(folder, doc, reviewing) {
  */
 function previewItem(preview) {
     const doc = preview.selected;
-    const group = treeItem('差分タブで確認中の内容', vscode.TreeItemCollapsibleState.Expanded);
-    group.description = doc.state;
-    const rows = [field('接続先サーバー', doc.server), field('比較の基準（左側）', preview.baseLabel)];
+    const group = treeItem(t('status.preview'), vscode.TreeItemCollapsibleState.Expanded);
+    group.description = stateLabel(doc.state);
+    const rows = [field(t('status.server'), doc.server), field(t('status.base'), preview.baseLabel)];
     if (preview.submitted) {
-        rows.push(messageItem('この差分での送信は完了しました。'));
+        rows.push(messageItem(t('status.submitted')));
     } else if (sendStates.includes(doc.state)) {
-        const send = treeItem('eLabFTW に送信');
-        send.description = doc.target + (doc.entity_id == null ? '（新規作成）' : ' #' + doc.entity_id);
-        send.tooltip = '確認した Markdown を ' + send.description + ' に送信します。';
+        const send = treeItem(t('command.push'));
+        send.description = doc.target + (doc.entity_id == null ? t('entry.new') : ' #' + doc.entity_id);
+        send.tooltip = t('status.tooltip', send.description);
         send.iconPath = new vscode.ThemeIcon('cloud-upload');
-        send.command = { command: 'esync.push', title: 'eLabFTW に送信', arguments: [preview.uri] };
+        send.command = { command: 'esync.push', title: t('command.push'), arguments: [preview.uri] };
         rows.push(send);
     }
-    if (doc.renamed_from) rows.push(field('改名前の文書', doc.renamed_from));
+    if (doc.renamed_from) rows.push(field(t('status.renamed'), doc.renamed_from));
     if (sendStates.includes(doc.state) && doc.asset_changes?.length) {
-        const assets = treeItem('送信する画像・添付ファイル', vscode.TreeItemCollapsibleState.Expanded);
-        assets.description = doc.asset_changes.length + ' 件';
+        const assets = treeItem(t('status.assets'), vscode.TreeItemCollapsibleState.Expanded);
+        assets.description = t('status.count', doc.asset_changes.length);
         assets.children = doc.asset_changes.map(asset => field(assetActions[asset.action] || asset.action, asset.path));
         rows.push(assets);
     }
-    if (doc.local_changed) rows.push(messageItem('画像・添付ファイルまたは設定に変更があります。push で送信されます。'));
+    if (doc.local_changed) rows.push(messageItem(t('status.assetsChanged')));
     if (doc.remote_changes?.length || preview.remote) {
-        const remote = treeItem('eLabFTW 側の変更');
-        remote.description = (doc.remote_changes || []).join('、');
-        remote.tooltip = '同期状態が「競合」「取得待ち」の文書は、通常の push では送信されません。'
-            + '「開いている文書」から eLabFTW の変更を取り込むか、競合を解消してから差分を開き直してください。';
+        const remote = treeItem(t('status.remote'));
+        remote.description = (doc.remote_changes || []).map(remoteLabel).join(t('remote.separator'));
+        remote.tooltip = t('status.remoteHint');
         remote.iconPath = new vscode.ThemeIcon('warning');
         if (preview.remote) {
-            remote.command = { command: 'esync.showRemoteChanges', title: 'eLabFTW 側の変更を表示', arguments: [preview.uri] };
+            remote.command = { command: 'esync.showRemoteChanges', title: t('command.showRemoteChanges'), arguments: [preview.uri] };
         }
         rows.push(remote);
     }
@@ -219,29 +220,29 @@ function leadingState(states) {
  * @param {string[]} [errors] 同期状態を取得できなかったプロジェクト
  */
 function statusBarView(matches, errors = []) {
-    const line = ({ doc, stale }) => doc.target + ' ' + (doc.entity_id == null ? '未割り当て' : '#' + doc.entity_id)
-        + ' — ' + doc.state + (stale ? '（前回取得）' : '');
+    const line = ({ doc, stale }) => doc.target + ' ' + (doc.entity_id == null ? t('entry.unassigned') : '#' + doc.entity_id)
+        + ' — ' + stateLabel(doc.state) + (stale ? t('status.stale') : '');
     const fresh = matches.filter(match => !match.stale);
     const lead = leadingState(fresh.map(({ doc }) => doc.state));
-    const failure = errors.length ? ['同期状態を取得できなかったプロジェクト:', ...errors] : [];
+    const failure = errors.length ? [t('status.projectFailure'), ...errors] : [];
     if (!lead) {
         const previous = leadingState(matches.map(({ doc }) => doc.state));
         if (!errors.length) {
             return previous && {
-                text: '$(sync~spin) esync: ' + previous.state + '（更新中）',
-                tooltip: [...matches.map(line), 'クリックで差分を確認'].join('\n'),
+                text: '$(sync~spin) esync: ' + stateLabel(previous.state) + t('status.refreshing'),
+                tooltip: [...matches.map(line), t('status.click')].join('\n'),
             };
         }
         return {
-            text: '$(error) esync: 同期状態を取得できません' + (previous ? '（前回: ' + previous.state + '）' : ''),
+            text: t('status.unknown') + (previous ? t('status.previousState', stateLabel(previous.state)) : ''),
             tooltip: [...failure, ...matches.map(line)].join('\n'),
         };
     }
-    const more = matches.length > 1 ? '（送信先 ' + matches.length + ' 件）' : '';
+    const more = matches.length > 1 ? t('status.targetCount', matches.length) : '';
     const partial = errors.length ? ' $(warning)' : '';
     return {
-        text: '$(' + lead.icon + ') esync: ' + lead.state + more + partial,
-        tooltip: [...matches.map(line), ...failure, 'クリックで差分を確認'].join('\n'),
+        text: '$(' + lead.icon + ') esync: ' + stateLabel(lead.state) + more + partial,
+        tooltip: [...matches.map(line), ...failure, t('status.click')].join('\n'),
     };
 }
 
@@ -253,7 +254,7 @@ function statusBarView(matches, errors = []) {
 function fileDecoration(states) {
     const lead = leadingState(states);
     if (!lead?.badge) return;
-    const decoration = new vscode.FileDecoration(lead.badge, 'esync: ' + [...new Set(states)].join('・'),
+    const decoration = new vscode.FileDecoration(lead.badge, 'esync: ' + [...new Set(states)].map(stateLabel).join(t('status.separator')),
         new vscode.ThemeColor(lead.color));
     decoration.propagate = false;
     return decoration;
@@ -365,7 +366,7 @@ class StatusProvider {
         const resolved = this.resolveDocument(detail, doc);
         // 照会し直している間、前回の照会で得たエラーは今回の結果ではない。前回「確認できません」だった ID 欄は「確認中…」に戻す。
         if ((detail.loading || detail.dirty) && resolved.error && resolved.error !== doc.error) {
-            const idMessage = resolved.idMessage === '確認できません' ? '確認中…' : resolved.idMessage;
+            const idMessage = resolved.idMessage === t('status.unavailable') ? t('status.checking') : resolved.idMessage;
             return { ...resolved, idMessage, error: previous(resolved.error) };
         }
         return resolved;
@@ -373,14 +374,14 @@ class StatusProvider {
 
     /** 照会結果から記事 ID と状態を補う。確定できなければ idMessage を付ける。 */
     resolveDocument(detail, doc) {
-        if (detail.error) return { ...doc, idMessage: '確認できません', error: detail.error };
-        if (!detail.documents) return { ...doc, idMessage: '確認中…' };
+        if (detail.error) return { ...doc, idMessage: t('status.unavailable'), error: detail.error };
+        if (!detail.documents) return { ...doc, idMessage: t('status.checking') };
         const matches = detail.documents.filter(d => d.target === doc.target && d.entity === doc.entity
             && (!d.selector || !doc.selector || d.selector === doc.selector));
-        if (matches.length !== 1) return { ...doc, idMessage: '確認できません', error: '送信先ごとの記事 ID は差分で確認してください。' };
+        if (matches.length !== 1) return { ...doc, idMessage: t('status.unavailable'), error: t('status.idPrompt') };
         const [match] = matches;
         // CLI は送信先 ID を決めた後に記事の取得に失敗すると、ID とエラーを両方返す。
-        if (match.error && match.entity_id == null) return { ...doc, idMessage: '確認できません', error: match.error };
+        if (match.error && match.entity_id == null) return { ...doc, idMessage: t('status.unavailable'), error: match.error };
         return { ...doc, entity_id: match.entity_id, url: match.url, state: match.renamed_from && match.state ? match.state : doc.state,
             renamed_from: match.renamed_from, error: match.error || doc.error };
     }
@@ -456,13 +457,13 @@ class StatusProvider {
         if (!folder) return [];
         const entry = this.status(folder);
         const rows = entry.error ? [messageItem(entry.error)] : [];
-        if (!entry.value) return rows.length ? rows : [messageItem('同期状態を取得中…')];
+        if (!entry.value) return rows.length ? rows : [messageItem(t('status.loading'))];
         const { documents, notices } = entry.value;
         rows.push(...notices.map(notice => messageItem(notice)));
         const groups = new Map();
         for (const doc of documents) {
             if (!groups.has(doc.state)) {
-                const group = treeItem(doc.state, vscode.TreeItemCollapsibleState.Expanded);
+                const group = treeItem(stateLabel(doc.state), vscode.TreeItemCollapsibleState.Expanded);
                 group.children = [];
                 groups.set(doc.state, group);
                 rows.push(group);
@@ -470,9 +471,9 @@ class StatusProvider {
             const group = groups.get(doc.state);
             group.children.push(documentItem(folder, doc));
             const direction = directions[doc.state];
-            group.description = group.children.length + ' 件' + (direction ? ' · ' + direction : '');
+            group.description = t('status.count', group.children.length) + (direction ? ' · ' + direction : '');
         }
-        return rows.length ? rows : [messageItem('同期対象の文書はありません')];
+        return rows.length ? rows : [messageItem(t('status.empty'))];
     }
 }
 
@@ -491,7 +492,7 @@ class CurrentDocumentProvider {
         if (item?.kind && item.value === undefined && this.articleChildren) return this.articleChildren(item);
         if (item) return item.children || [];
         const active = this.activeFile();
-        if (!active) return [messageItem('同期対象の Markdown を開いてください。')];
+        if (!active) return [messageItem(t('doc.openPrompt'))];
         const { file, folder: previewFolder, preview } = active;
         const { matches, errors, warnings, waiting } = await this.status.documentsFor(file, previewFolder, this.loadDiff);
         const notices = [...errors, ...warnings].map(notice => messageItem(notice));
@@ -499,23 +500,22 @@ class CurrentDocumentProvider {
         const name = treeItem(path.basename(file.fsPath));
         name.resourceUri = file;
         name.tooltip = file.fsPath;
-        name.command = { command: 'vscode.open', title: '文書を開く', arguments: [file] };
+        name.command = { command: 'vscode.open', title: t('doc.open'), arguments: [file] };
         const rows = [name, ...(preview ? [previewItem(preview)] : []), ...notices];
-        if (waiting) rows.push(messageItem('同期状態を取得中…'));
+        if (waiting) rows.push(messageItem(t('status.loading')));
         if (!matches.length && !waiting && !failed) {
-            rows.push(messageItem('この文書は同期対象に含まれていません。'));
+            rows.push(messageItem(t('doc.outside')));
         }
         for (const { folder, stale, doc: current } of matches) {
             // 取り直し中・取得失敗時の状態やエラーは前回のもの。今回の結果と取り違えないよう明示する。
-            const doc = stale ? { ...current, syncState: current.state, state: previous(current.state),
-                error: current.error && previous(current.error) } : current;
+            const doc = stale && current.error ? { ...current, error: previous(current.error) } : current;
             const reviewing = preview && folder === previewFolder && preview.selected.target === doc.target
                 && preview.selected.entity === doc.entity && preview.selected.selector === doc.selector;
-            const details = detailItems(folder, doc, reviewing);
+            const details = detailItems(folder, doc, reviewing, stale);
             if (matches.length === 1) rows.push(...details);
             else {
                 const group = treeItem(doc.target, vscode.TreeItemCollapsibleState.Expanded);
-                group.description = folder.name + ' / ' + doc.entity;
+                group.description = folder.name + ' / ' + entityLabel(doc.entity);
                 group.children = details;
                 rows.push(group);
             }

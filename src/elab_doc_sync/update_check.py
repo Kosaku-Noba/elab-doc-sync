@@ -26,6 +26,8 @@ from pathlib import Path
 
 import requests
 
+from .i18n import tr
+
 VERSION_URL = "https://raw.githubusercontent.com/Kosaku-Noba/elab-doc-sync/main/pyproject.toml"
 CHECK_INTERVAL_SEC = 24 * 60 * 60
 TAG_RETRY_SEC = 60 * 60  # タグ確認自体に失敗したときの再試行間隔
@@ -175,17 +177,25 @@ def notify_if_update_available(current: str, command=None) -> None:
             return
         if _try_auto_update(latest, current):
             print(
-                f"\n💡 新しいバージョンがあります: {current} → {latest}\n"
-                f"   自動更新をバックグラウンドで開始しました（反映は次回の実行から）",
+                tr(
+                    "\n💡 新しいバージョンがあります: {0} → {1}\n   自動更新をバックグラウンドで開始しました（反映は次回の実行から）",
+                    "\n"
+                    "💡 A new version is available: {0} → {1}\n"
+                    "   The update has started in the background and will take effect on the next run.",
+                ).format(current, latest),
                 file=sys.stderr,
             )
             return
         hint = ""
         if _auto_update_enabled() and is_major_update(latest, current):
-            hint = "（メジャー更新のため自動更新しません）"
+            hint = tr("（メジャー更新のため自動更新しません）", " (major versions require a manual update)")
         print(
-            f"\n💡 新しいバージョンがあります: {current} → {latest}{hint}\n"
-            f"   `esync update` で更新できます（通知を止めるには {DISABLE_ENV}=1）",
+            tr(
+                "\n💡 新しいバージョンがあります: {0} → {1}{2}\n   `esync update` で更新できます（通知を止めるには {3}=1）",
+                "\n"
+                "💡 A new version is available: {0} → {1}{2}\n"
+                "   Run `esync update` to update. Set {3}=1 to disable notifications.",
+            ).format(current, latest, hint, DISABLE_ENV),
             file=sys.stderr,
         )
     except Exception:

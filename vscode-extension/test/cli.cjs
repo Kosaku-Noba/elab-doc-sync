@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const vscode = require('vscode');
+const japanese = require('../i18n').forLanguage(vscode.env.language).language === 'ja';
 const { createRunner, checkVersion, parseVersion, compareVersions } = require('../cli');
 
 exports.run = async function () {
@@ -21,6 +22,8 @@ exports.run = async function () {
         const run = createRunner(() => script, line => logs.push(line), () => 1000);
         const write = body => fs.writeFile(script, '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
 
+        await write('echo "$ESYNC_LANG"');
+        assert.equal((await run(folder, ['status'])).stdout.trim(), japanese ? 'ja' : 'en');
         await write('echo out; echo warn >&2; exit 1');
         assert.deepEqual(await run(folder, ['status', '--json']), { code: 1, stdout: 'out\n', stderr: 'warn\n' });
         assert.deepEqual(logs, ['esync status --json\nwarn'], 'record stderr in the output channel');
@@ -32,7 +35,7 @@ exports.run = async function () {
         logs.length = 0;
         let started = Date.now();
         await assert.rejects(run(folder, ['diff']), (/** @type {any} */ error) => error.timedOut
-            && /esync diff が 1 秒以内に終わらなかった/.test(error.message), 'stop a command that runs too long');
+            && (japanese ? /esync diff が 1 秒以内に終わらなかった/ : /esync diff timed out after 1 s/).test(error.message), 'stop a command that runs too long');
         assert.ok(Date.now() - started < 2500, 'return on timeout without waiting for child processes');
         assert.deepEqual(logs, ['esync diff\nslow'], 'record stderr received before the timeout');
         await write('sleep 2');
@@ -54,12 +57,12 @@ exports.run = async function () {
         };
         assert.equal(await checkVersion(versionRun, folder), undefined);
         version = '1.4.0';
-        assert.match(await checkVersion(versionRun, folder), /1\.4\.0 は古い.*1\.5\.0 以降/);
+        assert.match(await checkVersion(versionRun, folder), japanese ? /1\.4\.0 は古い.*1\.5\.0 以降/ : /1\.4\.0 is too old.*1\.5\.0 or later/);
         version = 'dev';
-        assert.match(await checkVersion(versionRun, folder), /版を確認できませんでした/);
+        assert.match(await checkVersion(versionRun, folder), japanese ? /版を確認できませんでした/ : /Could not identify the esync CLI version/);
         const slow = () => Promise.reject(Object.assign(new Error('timeout'), { timedOut: true }));
         const slowMessage = await checkVersion(slow, folder);
-        assert.match(slowMessage, /30 秒以内に応答しませんでした.*esync\.executable/);
+        assert.match(slowMessage, japanese ? /30 秒以内に応答しませんでした.*esync\.executable/ : /did not respond within 30 s.*esync\.executable/);
         assert.doesNotMatch(slowMessage, /timeoutSeconds/, 'the version check ignores esync.timeoutSeconds');
 
         const missing = createRunner(() => path.join(root, 'missing'), () => {}, () => 0);

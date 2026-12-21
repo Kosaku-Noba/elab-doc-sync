@@ -1,5 +1,7 @@
 # リリース検証
 
+[English](en/14_RELEASE_VALIDATION.md) | 日本語
+
 → [テスト仕様](11_TEST_SPEC.md) | [要求仕様](10_REQUIREMENTS.md)
 
 v1.0.0 以降の各リリースの検証記録。最新は末尾の v1.4.0。

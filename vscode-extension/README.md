@@ -1,5 +1,9 @@
 # esync for eLabFTW
 
+[English guide](README.en.md) | 日本語
+
+VS Code の表示言語が日本語なら日本語、それ以外は英語で表示します。コマンドパレットの「Configure Display Language」で変更し、VS Code を再起動してください。英語対応の CLI と組み合わせると、拡張から呼び出した CLI のメッセージも同じ言語になります。
+
 VS Code の左端にある esync アイコンから、編集中の Markdown の送信先と、プロジェクト全体の同期状態を確認できます。
 
 ## セットアップ

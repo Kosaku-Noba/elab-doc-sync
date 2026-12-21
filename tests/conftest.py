@@ -84,3 +84,13 @@ def _no_ambient_api_key(monkeypatch):
     試験で使うときは、各試験が monkeypatch.setenv で明示的に設定する。
     """
     monkeypatch.delenv("ELABFTW_API_KEY", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _message_language(monkeypatch):
+    """Keep legacy Japanese output assertions independent of the host locale.
+
+    Locale tests explicitly select other languages, or remove this override to
+    exercise automatic detection.
+    """
+    monkeypatch.setenv("ESYNC_LANG", "ja")

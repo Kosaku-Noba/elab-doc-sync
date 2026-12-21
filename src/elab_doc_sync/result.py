@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from functools import wraps
 from typing import Callable
 
+from .i18n import tr
+
 # returns_partial_result の実行中に作られた CommandResult
 _created: ContextVar[list | None] = ContextVar("elab_doc_sync_created_results", default=None)
 
@@ -158,6 +160,10 @@ def error_text(exc: Exception, api_key: str | None = None) -> str:
     """HTTP エラーは URL を省き、それ以外の例外文では接続先の API キーと URL の認証情報を伏せる。"""
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if status is not None:
-        reason = {401: "認証エラー", 403: "権限がありません", 404: "見つかりません"}.get(status)
-        return f"HTTP {status}" + (f"（{reason}）" if reason else "")
+        reason = {
+            401: tr("認証エラー", "Authentication failed"),
+            403: tr("権限がありません", "Permission denied"),
+            404: tr("見つかりません", "Not found"),
+        }.get(status)
+        return f"HTTP {status}" + (tr("（{}）", " ({})").format(reason) if reason else "")
     return redact_url_credentials(redact(str(exc), api_key), loose=True)

@@ -1,5 +1,7 @@
 # セットアップガイド
 
+[English](en/03_SETUP_GUIDE.md) | 日本語
+
 → [プロジェクト概要](01_README.md) | [設定ファイル](04_CONFIGURATION.md)
 
 ## 前提条件

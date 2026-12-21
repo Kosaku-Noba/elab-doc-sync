@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 from html.parser import HTMLParser
 from collections import Counter
 
+from .i18n import state_label, tr
 from .result import progress, error_text
 from .safety import hold_document, DISPLACED_PREFIX, atomic_write, write_json, safe_path, snapshot, local_transaction
 from .client import ELabFTWClient, UploadConfirmationError, public_url, server_id, upload_sha256, upload_url
@@ -311,7 +312,8 @@ def _body_links(body):
         span = _destination_span(body, closing, url, parser.titles[closing])
         if span is None:
             if not url.startswith(("http://", "https://", "//", "#", "mailto:", "data:")):
-                raise ConflictError("本文のローカルリンクの範囲を確認できません。リンク記法を確認してください")
+                raise ConflictError(tr("本文のローカルリンクの範囲を確認できません。リンク記法を確認してください",
+                                       "Could not locate the local link in the document. Check the Markdown link syntax."))
             continue
         target_start, target_end, end = span
         image = tag == "img"
@@ -375,7 +377,10 @@ def _download_images(body: str, entity: str, entity_id: int, client: ELabFTWClie
     except Exception as e:
         if strict:
             raise
-        progress(f"    ⚠ 添付ファイル一覧の取得に失敗（{entity} #{entity_id}、画像のローカル化をスキップ）: {_error_text(client, e)}", warning=True)
+        progress(tr(
+            "    ⚠ 添付ファイル一覧の取得に失敗（{0} #{1}、画像のローカル化をスキップ）: {2}",
+            "    ⚠ Could not list attachments for {0} #{1}. Skipping local image conversion: {2}",
+        ).format(entity, entity_id, _error_text(client, e)), warning=True)
         return body
     saved = set()
     upload_map = {}
@@ -399,7 +404,8 @@ def _download_images(body: str, entity: str, entity_id: int, client: ELabFTWClie
                 # 本文に残る URL なので、接続先の認証情報は含めない。
                 abs_url = urljoin(public_url(client.base_url).rstrip("/") + "/", src)
                 if not preview:
-                    progress(f"    画像を絶対 URL に変換: {Path(src).name[:40]}")
+                    progress(tr("    画像を絶対 URL に変換: {0}",
+                                "    Converted image link to an absolute URL: {0}").format(Path(src).name[:40]))
                 return link.with_url(abs_url)
             return link.original
         real_name = matched_upload.get("real_name", f"upload_{matched_upload['id']}")
@@ -430,7 +436,7 @@ def _download_images(body: str, entity: str, entity_id: int, client: ELabFTWClie
                 atomic_write(dest, data, exclusive=dest in exclusive_paths)
             else:
                 _publish_download(dest, data, backup, expected_files[dest], 0o600)
-            progress(f"    画像をダウンロード: {real_name}")
+            progress(tr("    画像をダウンロード: {0}", "    Downloaded image: {0}").format(real_name))
         saved.add(image)
         return reference
 
@@ -478,7 +484,10 @@ def _normalize_remote_image_urls(body: str, entity: str, entity_id: int, client:
         if uploads is None:
             uploads = client.list_uploads(entity, entity_id)
     except Exception as e:
-        progress(f"    ⚠ 添付ファイル一覧の取得に失敗（{entity} #{entity_id}、画像 URL の正規化をスキップ）: {_error_text(client, e)}", warning=True)
+        progress(tr(
+            "    ⚠ 添付ファイル一覧の取得に失敗（{0} #{1}、画像 URL の正規化をスキップ）: {2}",
+            "    ⚠ Could not list attachments for {0} #{1}. Skipping image URL normalization: {2}",
+        ).format(entity, entity_id, _error_text(client, e)), warning=True)
         return body
     upload_map = {}
     id_map = {}
@@ -519,14 +528,16 @@ def _resolve_asset_path(docs_dir: Path, project_root: Path, source: str, strict=
         if strict:
             resolved = candidate.resolve()
             if not resolved.is_relative_to(root):
-                raise ValueError(f"プロジェクト外のファイルは送信できません: {source}")
+                raise ValueError(tr("プロジェクト外のファイルは送信できません: {0}",
+                                    "Cannot upload files outside the project: {0}").format(source))
             if any(part.startswith(".") and part not in (".", "..") for part in resolved.relative_to(root).parts):
-                raise ValueError(f"隠しファイル・設定領域は送信できません: {source}")
+                raise ValueError(tr("隠しファイル・設定領域は送信できません: {0}",
+                                    "Cannot upload hidden files or files from configuration directories: {0}").format(source))
             for part in (candidate, *candidate.parents):
                 if part == root:
                     break
                 if part.is_symlink():
-                    raise ValueError(f"シンボリックリンクは送信できません: {source}")
+                    raise ValueError(tr("シンボリックリンクは送信できません: {0}", "Cannot upload symbolic links: {0}").format(source))
         if candidate.exists() or index == len(candidates) - 1 or ".." in Path(source).parts:
             return candidate.resolve()
     raise FileNotFoundError(source)
@@ -542,7 +553,8 @@ def _staged_asset(root, source, name=None):
         with source.open("rb") as reader:
             current = _resolve_asset_path(root, root, str(source), strict=True)
             if current != checked or not _os.path.samestat(_os.fstat(reader.fileno()), current.stat()):
-                raise ConflictError(f"読込中に添付の保存先が変わりました: {source}")
+                raise ConflictError(tr("読込中に添付の保存先が変わりました: {0}",
+                                       "The attachment path changed while reading: {0}").format(source))
             with staged.open("xb") as writer:
                 shutil.copyfileobj(reader, writer)
         yield staged
@@ -550,7 +562,7 @@ def _staged_asset(root, source, name=None):
 
 def _remember_asset(verified, src, digest):
     if verified is not None and verified.setdefault(src, digest) != digest:
-        raise ConflictError(f"送信中に同じ添付の内容が変わりました: {src}")
+        raise ConflictError(tr("送信中に同じ添付の内容が変わりました: {0}", "The same attachment changed during upload: {0}").format(src))
 
 
 def _upload_body_file(client, entity, eid, path, uploaded, root, name=None, record=None, expected_hash=None):
@@ -558,7 +570,8 @@ def _upload_body_file(client, entity, eid, path, uploaded, root, name=None, reco
     with _staged_asset(root, path, name) as staged:
         expected = (staged.name, staged.stat().st_size, _compute_file_hash(staged))
         if expected_hash is not None and expected[2] != expected_hash:
-            raise ConflictError(f"差分確認後に添付の内容が変わりました: {path.name}")
+            raise ConflictError(tr("差分確認後に添付の内容が変わりました: {0}",
+                                   "The attachment changed after diff review: {0}").format(path.name))
         try:
             result = client.upload_file(entity, eid, str(staged))
         except UploadConfirmationError as exc:
@@ -571,16 +584,22 @@ def _upload_body_file(client, entity, eid, path, uploaded, root, name=None, reco
         if receipt and record:
             record({**receipt, "created": result.get("created") is True})
             if not result.get("url"):
-                raise ConflictError(f"受領した添付 ID #{receipt['id']} が一覧に現れていません。一覧への反映後に同じ文書を push してください")
+                raise ConflictError(tr(
+                    "受領した添付 ID #{0} が一覧に現れていません。一覧への反映後に同じ文書を push してください",
+                    "Attachment ID #{0} returned by the server is missing from the list. Push the same "
+                    "document once it appears.",
+                ).format(receipt['id']))
     if uploaded is not None and result.get("url"):
         receipt = result.get("receipt")
         if receipt:
             expected = (receipt["name"], receipt["size"], receipt["sha256"])
         uid = result.get("id")
         if uid is None:
-            raise ConflictError("送信した本文用添付の ID を特定できません")
+            raise ConflictError(tr("送信した本文用添付の ID を特定できません",
+                                   "Could not identify the attachment ID for an upload referenced by the document."))
         if uid in uploaded and uploaded[uid] != expected:
-            raise ConflictError("同じ添付 ID に異なる内容が返されました")
+            raise ConflictError(tr("同じ添付 ID に異なる内容が返されました",
+                                   "The server returned different content for the same attachment ID."))
         uploaded[uid] = expected
     return result
 
@@ -601,7 +620,11 @@ def _matching_upload(entries, name, size, digest, client, entity, eid, strict, p
         if not remote_hash or remote_hash == digest:
             return entry
     if expected:
-        raise ConflictError(f"受領した添付 ID {sorted(expected)} の URL・内容を確認できません。一覧を確認して通常の push を再実行してください")
+        raise ConflictError(tr(
+            "受領した添付 ID {0} の URL・内容を確認できません。一覧を確認して通常の push を再実行してください",
+            "Could not verify the URLs and contents of attachment IDs {0}. Check the attachment list and "
+            "retry a regular push.",
+        ).format(sorted(expected)))
     return None
 
 
@@ -720,8 +743,8 @@ def _rewrite_images(body: str, entity: str, entity_id: int, client: ELabFTWClien
         img_path = _resolve_asset_path(docs_dir, project_root, src, strict)
         if not img_path.exists():
             if strict:
-                raise FileNotFoundError(f"画像が見つかりません: {src}")
-            progress(f"    ⚠ 画像が見つかりません: {src}", warning=True)
+                raise FileNotFoundError(tr("画像が見つかりません: {0}", "Image not found: {0}").format(src))
+            progress(tr("    ⚠ 画像が見つかりません: {0}", "    ⚠ Image not found: {0}").format(src), warning=True)
             return link.original
         real_name = _parse_image_local_name(img_path.name) or img_path.name
         entries = existing.get(real_name, [])
@@ -738,10 +761,10 @@ def _rewrite_images(body: str, entity: str, entity_id: int, client: ELabFTWClien
             for e in entries:
                 if e is not reuse and e.get("id") is not None:
                     stale_ids.append(e["id"])
-            progress(f"    ✓ {real_name}（既存アップロードを再利用）")
+            progress(tr("    ✓ {0}（既存アップロードを再利用）", "    ✓ {0} (reused existing upload)").format(real_name))
             return link.with_url(reuse["url"])
         # サイズ不一致 → 新規アップロードを試み、成功時のみ旧添付を削除予約
-        progress(f"    画像をアップロード中: {real_name}")
+        progress(tr("    画像をアップロード中: {0}", "    Uploading image: {0}").format(real_name))
         result = _upload_body_file(client, entity, entity_id, img_path, uploaded, project_root, real_name, record,
                                    expected_hash=(verified or {}).get(src))
         if result.get("url"):
@@ -758,8 +781,8 @@ def _rewrite_images(body: str, entity: str, entity_id: int, client: ELabFTWClien
             progress(f"    ✓ {real_name}")
             return link.with_url(result["url"])
         if strict:
-            raise RuntimeError(f"アップロード失敗: {real_name}")
-        progress(f"    ✗ アップロード失敗: {real_name}", warning=True)
+            raise RuntimeError(tr("アップロード失敗: {0}", "Upload failed: {0}").format(real_name))
+        progress(tr("    ✗ アップロード失敗: {0}", "    ✗ Upload failed: {0}").format(real_name), warning=True)
         return link.original
 
     result = _replace_body_links(body, replace_match, images=True)
@@ -1065,8 +1088,8 @@ def _rewrite_videos(body: str, entity: str, entity_id: int, client: ELabFTWClien
         video_path = _resolve_asset_path(docs_dir, project_root, src, strict)
         if not video_path.exists():
             if strict:
-                raise FileNotFoundError(f"動画が見つかりません: {src}")
-            progress(f"    ⚠ 動画が見つかりません: {src}", warning=True)
+                raise FileNotFoundError(tr("動画が見つかりません: {0}", "Video not found: {0}").format(src))
+            progress(tr("    ⚠ 動画が見つかりません: {0}", "    ⚠ Video not found: {0}").format(src), warning=True)
             return full_match
 
         real_name = video_path.name
@@ -1084,10 +1107,10 @@ def _rewrite_videos(body: str, entity: str, entity_id: int, client: ELabFTWClien
             for e in entries:
                 if e is not reuse and e.get("id") is not None:
                     stale_ids.append(e["id"])
-            progress(f"    ✓ {real_name}（既存アップロードを再利用）")
+            progress(tr("    ✓ {0}（既存アップロードを再利用）", "    ✓ {0} (reused existing upload)").format(real_name))
             return f'<video src="{reuse["url"]}" controls>{alt}</video>'
 
-        progress(f"    動画をアップロード中: {real_name}")
+        progress(tr("    動画をアップロード中: {0}", "    Uploading video: {0}").format(real_name))
         result = _upload_body_file(client, entity, entity_id, video_path, uploaded, project_root, record=record,
                                    expected_hash=(verified or {}).get(src))
         if result.get("url"):
@@ -1103,8 +1126,8 @@ def _rewrite_videos(body: str, entity: str, entity_id: int, client: ELabFTWClien
             progress(f"    ✓ {real_name}")
             return f'<video src="{result["url"]}" controls>{alt}</video>'
         if strict:
-            raise RuntimeError(f"アップロード失敗: {real_name}")
-        progress(f"    ✗ アップロード失敗: {real_name}", warning=True)
+            raise RuntimeError(tr("アップロード失敗: {0}", "Upload failed: {0}").format(real_name))
+        progress(tr("    ✗ アップロード失敗: {0}", "    ✗ Upload failed: {0}").format(real_name), warning=True)
         return full_match
 
     # 画像と通常のリンクから動画を検出。重複排除して後ろから置換。
@@ -1190,8 +1213,8 @@ def _rewrite_file_links(body: str, entity: str, entity_id: int, client: ELabFTWC
         file_path = _resolve_asset_path(docs_dir, project_root, src, strict)
         if not file_path.exists():
             if strict:
-                raise FileNotFoundError(f"ファイルが見つかりません: {src}")
-            progress(f"    ⚠ ファイルが見つかりません: {src}", warning=True)
+                raise FileNotFoundError(tr("ファイルが見つかりません: {0}", "File not found: {0}").format(src))
+            progress(tr("    ⚠ ファイルが見つかりません: {0}", "    ⚠ File not found: {0}").format(src), warning=True)
             return full_match
 
         real_name = file_path.name
@@ -1209,10 +1232,10 @@ def _rewrite_file_links(body: str, entity: str, entity_id: int, client: ELabFTWC
             for e in entries:
                 if e is not reuse and e.get("id") is not None:
                     stale_ids.append(e["id"])
-            progress(f"    ✓ {real_name}（既存アップロードを再利用）")
+            progress(tr("    ✓ {0}（既存アップロードを再利用）", "    ✓ {0} (reused existing upload)").format(real_name))
             return link.with_url(reuse["url"], as_file=True)
 
-        progress(f"    ファイルをアップロード中: {real_name}")
+        progress(tr("    ファイルをアップロード中: {0}", "    Uploading file: {0}").format(real_name))
         result = _upload_body_file(client, entity, entity_id, file_path, uploaded, project_root, record=record,
                                    expected_hash=(verified or {}).get(src))
         if result.get("url"):
@@ -1228,8 +1251,8 @@ def _rewrite_file_links(body: str, entity: str, entity_id: int, client: ELabFTWC
             progress(f"    ✓ {real_name}")
             return link.with_url(result["url"], as_file=True)
         if strict:
-            raise RuntimeError(f"アップロード失敗: {real_name}")
-        progress(f"    ✗ アップロード失敗: {real_name}", warning=True)
+            raise RuntimeError(tr("アップロード失敗: {0}", "Upload failed: {0}").format(real_name))
+        progress(tr("    ✗ アップロード失敗: {0}", "    ✗ Upload failed: {0}").format(real_name), warning=True)
         return full_match
 
     result = _replace_body_links(body, _process_file_match, images=None)
@@ -1386,7 +1409,7 @@ def _download_attachments(entity: str, entity_id: int, client: ELabFTWClient, at
     except Exception as e:
         if strict:
             raise
-        progress(f"    ⚠ 添付ファイル一覧の取得に失敗: {_error_text(client, e)}", warning=True)
+        progress(tr("    ⚠ 添付ファイル一覧の取得に失敗: {0}", "    ⚠ Could not list attachments: {0}").format(_error_text(client, e)), warning=True)
         return
     for u in uploads:
         rn = u.get("real_name")
@@ -1395,12 +1418,13 @@ def _download_attachments(entity: str, entity_id: int, client: ELabFTWClient, at
         # パストラバーサル防止: basename のみ使用
         safe_name = Path(rn).name
         if not safe_name or safe_name in (".", ".."):
-            progress(f"    ⚠ 不正なファイル名をスキップ: {rn!r}", warning=True)
+            progress(tr("    ⚠ 不正なファイル名をスキップ: {0!r}", "    ⚠ Skipping invalid filename: {0!r}").format(rn), warning=True)
             continue
         dest = safe_path(attachments_dir, safe_name)
         attachments_dir.mkdir(parents=True, exist_ok=True)
         if dest in exclusive_paths and dest.exists():
-            raise FileExistsError(f"解放した保存先に別のファイルが作成されています: {dest}")
+            raise FileExistsError(tr("解放した保存先に別のファイルが作成されています: {0}",
+                                     "Another file was created at the vacated destination: {0}").format(dest))
         if dest in keep_paths or (keep_existing and dest.exists()):
             if digests is not None:
                 digests[dest] = expected_files[dest]
@@ -1429,7 +1453,7 @@ def _download_attachments(entity: str, entity_id: int, client: ELabFTWClient, at
                 digests[dest] = hashlib.sha256(data).hexdigest()
             if expected_files is not None:
                 _publish_download(dest, data, backup, expected_files[dest], 0o666 & ~_UMASK)
-                progress(f"    添付ファイルをダウンロード: {safe_name}")
+                progress(tr("    添付ファイルをダウンロード: {0}", "    Downloaded attachment: {0}").format(safe_name))
                 continue
             # テンポラリファイルに書いてからリネーム（既存ファイル保護）
             tmp_file = None
@@ -1457,12 +1481,14 @@ def _download_attachments(entity: str, entity_id: int, client: ELabFTWClient, at
                     Path(tmp_file.name).unlink(missing_ok=True)
                 raise
             if overwriting:
-                progress(f"    ⚠ 上書き: {safe_name}（{entity} #{entity_id} の添付で既存ファイルを置換）", warning=True)
-            progress(f"    添付ファイルをダウンロード: {safe_name}")
+                progress(tr("    ⚠ 上書き: {0}（{1} #{2} の添付で既存ファイルを置換）",
+                            "    ⚠ Overwrote {0} with an attachment from {1} #{2}").format(safe_name, entity, entity_id), warning=True)
+            progress(tr("    添付ファイルをダウンロード: {0}", "    Downloaded attachment: {0}").format(safe_name))
         except Exception as e:
             if strict:
                 raise
-            progress(f"    ⚠ 添付ファイルのダウンロードに失敗: {safe_name}: {_error_text(client, e)}", warning=True)
+            progress(tr("    ⚠ 添付ファイルのダウンロードに失敗: {0}: {1}",
+                        "    ⚠ Could not download attachment {0}: {1}").format(safe_name, _error_text(client, e)), warning=True)
 
 
 
@@ -1478,8 +1504,8 @@ def _sync_tags(client: ELabFTWClient, entity_type: str, entity_id: int, desired_
                 client.add_tag(entity_type, entity_id, tag)
     except Exception:
         import logging
-        logging.getLogger(__name__).debug("タグ同期失敗", exc_info=True)
-        progress(f"    ⚠ タグ同期に失敗しました（本文の同期は成功しています）", warning=True)
+        logging.getLogger(__name__).debug(tr("タグ同期失敗", "Tag sync failed"), exc_info=True)
+        progress(tr("    ⚠ タグ同期に失敗しました（本文の同期は成功しています）", "    ⚠ The body was synced, but tag sync failed."), warning=True)
         return False
     return True
 
@@ -1495,11 +1521,12 @@ def _sync_links(client: ELabFTWClient, entity_type: str, entity_id: int, desired
         wanted = [i for i in ids if not (link_type == entity_type and i == entity_id)]
         if not wanted:
             continue
-        label = "実験ノート" if link_type == "experiments" else "リソース"
+        label = tr("実験ノート", "Experiment") if link_type == "experiments" else tr("リソース", "Resource")
         try:
             existing = {link.get("entityid") for link in client.list_links(entity_type, entity_id, link_type)}
         except Exception as exc:
-            progress(f"    ⚠ {label}へのリンク一覧の取得に失敗しました: {_describe_error(exc)}", warning=True)
+            progress(tr("    ⚠ {0}へのリンク一覧の取得に失敗しました: {1}",
+                        "    ⚠ Could not list links to {0} entries: {1}").format(label, _describe_error(exc)), warning=True)
             ok = False
             continue
         for target_id in wanted:
@@ -1508,10 +1535,15 @@ def _sync_links(client: ELabFTWClient, entity_type: str, entity_id: int, desired
             try:
                 client.add_link(entity_type, entity_id, link_type, target_id)
             except Exception as exc:
-                progress(f"    ⚠ {label} #{target_id} へのリンク追加に失敗しました: {_describe_error(exc)}", warning=True)
+                progress(tr("    ⚠ {0} #{1} へのリンク追加に失敗しました: {2}",
+                            "    ⚠ Could not add a link to {0} #{1}: {2}").format(label, target_id, _describe_error(exc)), warning=True)
                 ok = False
     if not ok:
-        progress("    （本文・タグ・カテゴリは送信済みです。リンク先の ID と権限を確認し、再度 push してください）")
+        progress(tr(
+            "    （本文・タグ・カテゴリは送信済みです。リンク先の ID と権限を確認し、再度 push してください）",
+            "    The body, tags and category have already been sent. Check the linked entry IDs and "
+            "permissions, then push again.",
+        ))
     return ok
 
 
@@ -1547,10 +1579,17 @@ _POWERSHELL_QUOTES = "'\u2018\u2019\u201a\u201b"
 
 REMOTE_FIELD_LABELS = {"body": "本文", "title": "タイトル", "content_type": "本文形式",
                        "category": "カテゴリ", "tags": "タグ", "uploads": "添付"}
+_FIELD_EN = {"body": "Body", "title": "Title", "content_type": "Body format",
+             "category": "Category", "tags": "Tags", "uploads": "Attachments"}
+
+
+def remote_field_label(key: str) -> str:
+    """Localize a field name for display, keeping remote_changes JSON stable."""
+    return tr(REMOTE_FIELD_LABELS[key], _FIELD_EN[key])
 
 
 def _format_category(value):
-    return "なし" if value is None else f"#{value}"
+    return tr("なし", "none") if value is None else f"#{value}"
 
 
 def _sync_category(client: ELabFTWClient, entity_type: str, entity_id: int, category, current: dict | None = None) -> None:
@@ -1567,8 +1606,8 @@ def _sync_category(client: ELabFTWClient, entity_type: str, entity_id: int, cate
         client.patch_entity(entity_type, entity_id, category=cat_id)
     except Exception:
         import logging
-        logging.getLogger(__name__).debug("カテゴリ同期失敗", exc_info=True)
-        progress(f"    ⚠ カテゴリ同期に失敗しました（本文の同期は成功しています）", warning=True)
+        logging.getLogger(__name__).debug(tr("カテゴリ同期失敗", "Category sync failed"), exc_info=True)
+        progress(tr("    ⚠ カテゴリ同期に失敗しました（本文の同期は成功しています）", "    ⚠ The body was synced, but category sync failed."), warning=True)
         return False
     return True
 
@@ -1662,20 +1701,25 @@ class EachDocsSyncer:
                 return {}
         records = json.loads(source.read_text(encoding="utf-8"))
         if not isinstance(records, dict):
-            raise ValueError(f"紐付け情報の形式が不正です: {source}")
+            raise ValueError(tr("紐付け情報の形式が不正です: {0}", "Invalid tracking data: {0}").format(source))
         mapping = {}
         seen_ids = set()
         for name, eid in records.items():
             if not name or name in (".", "..") or Path(name).name != name or (load_legacy and "\\" in name):
                 if load_legacy:
                     continue
-                raise ValueError(f"紐付け情報の形式が不正です: {source} のファイル名 {name!r}")
+                raise ValueError(tr("紐付け情報の形式が不正です: {0} のファイル名 {1!r}",
+                                    "Invalid tracking data in {0}: filename {1!r}").format(source, name))
             if load_legacy and name != prospective_name and not (self.docs_dir / name).is_file():
                 continue
             if type(eid) is not int or eid <= 0:
-                raise ValueError(f"紐付け情報の形式が不正です: {source} の {name!r} の記事 ID")
+                raise ValueError(tr("紐付け情報の形式が不正です: {0} の {1!r} の記事 ID",
+                                    "Invalid tracking data in {0}: entry ID for {1!r}").format(source, name))
             if eid in seen_ids:
-                raise ValueError(f"同じリモートIDに複数文書が紐付いています。{source} の {name!r} と ID {eid} を確認してください")
+                raise ValueError(tr(
+                    "同じリモートIDに複数文書が紐付いています。{0} の {1!r} と ID {2} を確認してください",
+                    "Multiple documents share the same remote ID. Check {1!r} and ID {2} in {0}.",
+                ).format(source, name, eid))
             seen_ids.add(eid)
             mapping[name] = eid
         if load_legacy and mapping and migrate:
@@ -1825,7 +1869,11 @@ class EachDocsSyncer:
             old = [u for u in previous if u["real_name"] == name]
             new = [u for u in current if u["real_name"] == name]
             if len(old) > 1 or len(new) > 1:
-                raise ConflictError(f"{name}: 同名の添付 ID が複数あります。参照する版を確認してからマージしてください")
+                raise ConflictError(tr(
+                    "{0}: 同名の添付 ID が複数あります。参照する版を確認してからマージしてください",
+                    "{0}: Multiple attachment IDs share this name. Check which version the document "
+                    "references before merging.",
+                ).format(name))
             if new == old:
                 continue
             # Planned downloads perform a separate three-way check at the actual destination.
@@ -1834,7 +1882,11 @@ class EachDocsSyncer:
             digest = _compute_file_hash(path)
             if len(new) == 1 and upload_sha256(new[0]) == digest:
                 continue
-            raise ConflictError(f"{path}: リモート添付が変更されました。手元の本文と添付を別の場所に保存し、取得する版を確認してください")
+            raise ConflictError(tr(
+                "{0}: リモート添付が変更されました。手元の本文と添付を別の場所に保存し、取得する版を確認してください",
+                "{0}: The remote attachment changed. Save your local document and attachment elsewhere "
+                "and check which version to pull.",
+            ).format(path))
 
     def _assets_changed(self, filename, raw_body):
         state = self._state(filename)
@@ -1864,24 +1916,31 @@ class EachDocsSyncer:
         old, new = state["remote"], self._remote_signature(data, uploads)
         lines = []
         if old["title"] != new["title"]:
-            lines.append(f"タイトル: {old['title']!r} → {new['title']!r}")
+            lines.append(tr("タイトル: {0!r} → {1!r}", "Title: {0!r} → {1!r}").format(old['title'], new['title']))
         if old.get("content_type") != new.get("content_type"):
-            lines.append(f"本文形式: {old.get('content_type')} → {new.get('content_type')}")
+            lines.append(tr("本文形式: {0} → {1}",
+                            "Body format: {0} → {1}").format(old.get('content_type'), new.get('content_type')))
         if old.get("category") != new.get("category"):
-            lines.append(f"カテゴリ: {_format_category(old.get('category'))} → {_format_category(new.get('category'))}")
+            lines.append(tr(
+                "カテゴリ: {0} → {1}",
+                "Category: {0} → {1}",
+            ).format(_format_category(old.get('category')), _format_category(new.get('category'))))
         added_tags = sorted(set(new["tags"]) - set(old["tags"]))
         removed_tags = sorted(set(old["tags"]) - set(new["tags"]))
         if added_tags or removed_tags:
-            lines.append("タグ: " + " ".join([f"+{t}" for t in added_tags] + [f"-{t}" for t in removed_tags]))
+            lines.append(tr("タグ: ", "Tags: ") + " ".join([f"+{t}" for t in added_tags] + [f"-{t}" for t in removed_tags]))
         old_uploads = {str(u.get("id")): u for u in old["uploads"]}
         new_uploads = {str(u.get("id")): u for u in new["uploads"]}
         for uid in sorted(set(new_uploads) - set(old_uploads)):
-            lines.append(f"添付追加: {new_uploads[uid].get('real_name')} (#{uid})")
+            lines.append(tr("添付追加: {0} (#{1})",
+                            "Attachment added: {0} (#{1})").format(new_uploads[uid].get('real_name'), uid))
         for uid in sorted(set(old_uploads) - set(new_uploads)):
-            lines.append(f"添付削除: {old_uploads[uid].get('real_name')} (#{uid})")
+            lines.append(tr("添付削除: {0} (#{1})",
+                            "Attachment removed: {0} (#{1})").format(old_uploads[uid].get('real_name'), uid))
         for uid in sorted(set(old_uploads) & set(new_uploads)):
             if old_uploads[uid] != new_uploads[uid]:
-                lines.append(f"添付変更: {new_uploads[uid].get('real_name')} (#{uid})")
+                lines.append(tr("添付変更: {0} (#{1})",
+                                "Attachment changed: {0} (#{1})").format(new_uploads[uid].get('real_name'), uid))
         return lines, old["body"], new["body"]
 
     def _delete_stale_uploads(self, eid, stale_ids, pending, filename, prune_ids=(), check_urls=None):
@@ -1898,7 +1957,8 @@ class EachDocsSyncer:
         def checked_body():
             data = self._get_entity(eid)
             if any(data.get(k) != v for k, v in pending[filename]["stored"].items()):
-                raise ConflictError("添付削除前にリモート本文が変更されました。diffで確認してください")
+                raise ConflictError(tr("添付削除前にリモート本文が変更されました。diffで確認してください",
+                                       "The remote body changed before attachment deletion. Run esync diff to review."))
             return data.get("body") or ""
 
         body = checked_body()
@@ -1917,19 +1977,22 @@ class EachDocsSyncer:
                 check_urls(current)
             expected = [u for u in expected_uploads if u["id"] not in deleted]
             if self._remote_signature({}, current)["uploads"] != expected:
-                raise ConflictError("削除前にリモート添付が変更されました。diffで確認してください")
+                raise ConflictError(tr("削除前にリモート添付が変更されました。diffで確認してください",
+                                       "Remote attachments changed before deletion. Run esync diff to review."))
             checked_body()
             name = by_id[uid].get("real_name")
             try:
                 self.client.delete_upload(self.entity, eid, uid)
                 deleted.add(uid)
-                progress(f"    古い版の添付を削除しました: {name} (#{uid})")
+                progress(tr("    古い版の添付を削除しました: {0} (#{1})",
+                            "    Deleted old attachment version: {0} (#{1})").format(name, uid))
             except Exception:
                 if uid in prune_ids:
                     raise
                 import logging
-                logging.getLogger(__name__).debug("古い添付の削除失敗", exc_info=True)
-                progress(f"    ⚠ 古い版の添付を削除できませんでした: {name} (#{uid})", warning=True)
+                logging.getLogger(__name__).debug(tr("古い添付の削除失敗", "Failed to delete old attachment"), exc_info=True)
+                progress(tr("    ⚠ 古い版の添付を削除できませんでした: {0} (#{1})",
+                            "    ⚠ Could not delete old attachment version: {0} (#{1})").format(name, uid), warning=True)
         return deleted
 
     @staticmethod
@@ -1954,14 +2017,18 @@ class EachDocsSyncer:
         uid = receipt["id"]
         entry = next((u for u in uploads if uid is not None and u.get("id") == uid), None)
         if not entry:
-            raise ConflictError(f"受領した添付 ID #{uid} が一覧に現れていません。一覧への反映後に同じ文書を通常の push で再実行してください")
+            raise ConflictError(tr(
+                "受領した添付 ID #{0} が一覧に現れていません。一覧への反映後に同じ文書を通常の push で再実行してください",
+                "Attachment ID #{0} returned by the server is missing from the list. Retry a regular push "
+                "of the same document once it appears.",
+            ).format(uid))
         if entry.get("real_name") != receipt["name"] or int(entry.get("filesize") or 0) != receipt["size"]:
-            raise ConflictError("送信した添付の名前・サイズを確認できません")
+            raise ConflictError(tr("送信した添付の名前・サイズを確認できません", "Could not verify the uploaded attachment's name and size."))
         digest = upload_sha256(entry)
         if not digest:
             digest = self.client.upload_digest(entity_type=self.entity, entity_id=eid, upload_id=uid)
         if digest != receipt["sha256"]:
-            raise ConflictError("送信した添付の内容が一致しません")
+            raise ConflictError(tr("送信した添付の内容が一致しません", "Uploaded attachment content does not match."))
         return self._remote_signature({}, [entry])["uploads"][0]
 
     @staticmethod
@@ -1974,14 +2041,14 @@ class EachDocsSyncer:
     def _resume_mismatch(self, owned, eid, data, current_guard):
         """未完了の同期記録と現在のリモートで食い違う項目の表示名を返す。"""
         if owned.get("eid") != eid:
-            return ["文書ID"]
+            return [tr("文書ID", "Entry ID")]
         labels = [] if self._guard_matches(owned, current_guard) else [
-            REMOTE_FIELD_LABELS[k] for k in ("category", "tags", "uploads")
+            remote_field_label(k) for k in ("category", "tags", "uploads")
             if (owned.get("guard") or {}).get(k) != current_guard.get(k)]
         versions = self._resume_versions(owned)
         if not any(all(data.get(k) == v for k, v in version.items()) for version in versions):
             keys = {k for version in versions for k in version}
-            labels[:0] = [REMOTE_FIELD_LABELS[k] for k in ("body", "title", "content_type")
+            labels[:0] = [remote_field_label(k) for k in ("body", "title", "content_type")
                           if k in keys and all(data.get(k) != version.get(k) for version in versions if k in version)]
         return labels
 
@@ -2070,29 +2137,47 @@ class EachDocsSyncer:
             target = f" --target {_shell_quote(self.target.title or self.target.docs_dir)}"
         adopt_remote = f"esync pull --id {eid} --entity {entity} --force{target}" if eid else "esync pull --force"
         actions = {
-            "送信待ち": [f"送信: esync push {path}"],
-            "取得待ち": ["取得: esync pull"],
-            "競合": ["両方の変更をマージ: esync pull（同じ箇所の変更はマーカーで残る）",
-                     f"ローカルを採用（eLabFTW を上書き）: esync push --force {path}",
-                     f"eLabFTW を採用（ローカルを上書き）: {adopt_remote}"],
-            "競合マーカーあり": [f"マーカーを消して内容を整えてから送信: esync push {path}",
-                               f"マーカーごと破棄して eLabFTW を採用: {adopt_remote}"],
-            "基準情報なし": [f"差分を確認: esync diff {path}",
-                         f"ローカルを採用: esync push --force {path}",
-                         f"eLabFTW を採用: {adopt_remote}"],
-            "同期未完了": [f"再開: esync push {path}"],
-            "再開不可": [f"差分を確認: esync diff {path}",
-                       f"ローカルを採用して同期を完了: esync push --force {path}",
-                       f"eLabFTW を採用して同期記録を破棄: {adopt_remote}"],
-            "リモート削除": [f"追跡をやめる（ローカルの文書は残る）: esync rm {path}",
-                           f"eLabFTW に作り直す: esync rm {path} → esync link --new --file {file_arg}{target} → esync push {path}"],
-            "ローカル削除": [f"eLabFTW から取り直す: {adopt_remote}",
-                           f"追跡をやめる: esync rm --id {eid} --entity {entity}{target}"],
-            "未追跡": [f"eLabFTW に新規作成: esync push {path}"],
-            "確認失敗": ["接続先・API キーを確認して再実行"],
-            "作成結果不明": ["eLabFTW で記事ができたかを esync list で確認",
-                         f"できていれば紐付け: esync link <ID> --file {file_arg}{target}",
-                         f"できていなければ作成をやり直す: esync link --new --file {file_arg}{target} → esync push {path}"],
+            "送信待ち": [tr("送信: esync push {0}", "Push: esync push {0}").format(path)],
+            "取得待ち": [tr("取得: esync pull", "Pull: esync pull")],
+            "競合": [tr("両方の変更をマージ: esync pull（同じ箇所の変更はマーカーで残る）",
+                      "Merge changes from both sides: esync pull (overlapping changes will be marked)"),
+                     tr("ローカルを採用（eLabFTW を上書き）: esync push --force {0}",
+                        "Keep local changes (overwrite eLabFTW): esync push --force {0}").format(path),
+                     tr("eLabFTW を採用（ローカルを上書き）: {0}",
+                        "Keep eLabFTW changes (overwrite local file): {0}").format(adopt_remote)],
+            "競合マーカーあり": [tr("マーカーを消して内容を整えてから送信: esync push {0}",
+                            "Resolve the conflict markers, then push: esync push {0}").format(path),
+                               tr("マーカーごと破棄して eLabFTW を採用: {0}",
+                                  "Discard local changes and markers and use eLabFTW: {0}").format(adopt_remote)],
+            "基準情報なし": [tr("差分を確認: esync diff {0}", "Review changes: esync diff {0}").format(path),
+                         tr("ローカルを採用: esync push --force {0}", "Keep local changes: esync push --force {0}").format(path),
+                         tr("eLabFTW を採用: {0}", "Use the eLabFTW version: {0}").format(adopt_remote)],
+            "同期未完了": [tr("再開: esync push {0}", "Resume: esync push {0}").format(path)],
+            "再開不可": [tr("差分を確認: esync diff {0}", "Review changes: esync diff {0}").format(path),
+                       tr("ローカルを採用して同期を完了: esync push --force {0}",
+                          "Complete the sync using the local version: esync push --force {0}").format(path),
+                       tr("eLabFTW を採用して同期記録を破棄: {0}",
+                          "Use the eLabFTW version and discard the pending sync record: {0}").format(adopt_remote)],
+            "リモート削除": [tr("追跡をやめる（ローカルの文書は残る）: esync rm {0}",
+                          "Stop tracking (keep the local document): esync rm {0}").format(path),
+                           tr(
+                               "eLabFTW に作り直す: esync rm {0} → esync link --new --file {1}{2} → esync push {0}",
+                               "Recreate in eLabFTW: esync rm {0} → esync link --new --file {1}{2} → "
+                               "esync push {0}",
+                           ).format(path, file_arg, target)],
+            "ローカル削除": [tr("eLabFTW から取り直す: {0}", "Retrieve again from eLabFTW: {0}").format(adopt_remote),
+                           tr("追跡をやめる: esync rm --id {0} --entity {1}{2}",
+                              "Stop tracking: esync rm --id {0} --entity {1}{2}").format(eid, entity, target)],
+            "未追跡": [tr("eLabFTW に新規作成: esync push {0}", "Create in eLabFTW: esync push {0}").format(path)],
+            "確認失敗": [tr("接続先・API キーを確認して再実行", "Check the server and API key, then try again.")],
+            "作成結果不明": [tr("eLabFTW で記事ができたかを esync list で確認",
+                          "Run esync list to check whether the entry was created in eLabFTW."),
+                         tr("できていれば紐付け: esync link <ID> --file {0}{1}",
+                            "If it exists, link it: esync link <ID> --file {0}{1}").format(file_arg, target),
+                         tr(
+                             "できていなければ作成をやり直す: esync link --new --file {0}{1} → esync push {2}",
+                             "If it was not created, try again: esync link --new --file {0}{1} → esync push {2}",
+                         ).format(file_arg, target, path)],
         }
         return actions.get(state, [])
 
@@ -2131,7 +2216,10 @@ class EachDocsSyncer:
         if state and (server_id(state["server"]) != server_id(self.client.base_url) or state["entity"] != self.entity
                       or state.get("profile", self.target.profile) != self.target.profile
                       or state.get("team", self.target.team) != self.target.team):
-            raise ValueError("接続先が前回同期時と異なります。別の状態ディレクトリを指定してください")
+            raise ValueError(tr(
+                "接続先が前回同期時と異なります。別の状態ディレクトリを指定してください",
+                "The destination has changed since the last sync. Specify a separate state directory.",
+            ))
         return state
 
     def inspect(self, filename, eid, data=None, uploads=None):
@@ -2189,14 +2277,15 @@ class EachDocsSyncer:
         safe_path(self.docs_dir, filename)
         matches = [p for p in self._document_files() if p.name == filename]
         if len(matches) > 1:
-            raise ValueError(f"同名ファイルが複数あります: {filename}")
+            raise ValueError(tr("同名ファイルが複数あります: {0}", "Multiple files share the same name: {0}").format(filename))
         return matches[0] if matches else self.docs_dir / filename
 
     def collect_files(self):
         excluded = self._load_excluded()
         files = sorted(f for f in self._document_files() if f.name not in excluded)
         if len({f.name for f in files}) != len(files):
-            raise ValueError("同名ファイルが複数あります。異なるファイル名にしてください")
+            raise ValueError(tr("同名ファイルが複数あります。異なるファイル名にしてください",
+                                "Multiple files share the same name. Give them different names."))
         for f in files:
             safe_path(self.docs_dir, f.relative_to(self.docs_dir).as_posix())
         return files
@@ -2205,7 +2294,7 @@ class EachDocsSyncer:
         path = self.hash_dir / "excluded.json"
         data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
         if not isinstance(data, list) or not all(isinstance(n, str) and Path(n).name == n for n in data):
-            raise ValueError(f"除外情報の形式が不正です: {path}")
+            raise ValueError(tr("除外情報の形式が不正です: {0}", "Invalid exclusion data: {0}").format(path))
         return set(data)
 
     def _receipt_path(self, filename, *, base_url=None):
@@ -2262,7 +2351,11 @@ class EachDocsSyncer:
             hp = self._hash_path(old)
             matches = [n for n in new if hp.exists() and hp.read_text().strip() == _compute_hash(files[n].read_text(encoding="utf-8").strip())]
             if len(matches) != 1 or any(n == matches[0] for _, n in pairs):
-                raise ConflictError("リネームの対応が不明です。esync mv 旧パス 新パス で指定するか、不要な追跡をrmしてください")
+                raise ConflictError(tr(
+                    "リネームの対応が不明です。esync mv 旧パス 新パス で指定するか、不要な追跡をrmしてください",
+                    "Ambiguous rename. Run esync mv OLD_PATH NEW_PATH or stop tracking unwanted files "
+                    "with esync rm.",
+                ))
             pairs.append((old, matches[0]))
         if dry_run:
             for old, new_name in pairs:
@@ -2272,13 +2365,16 @@ class EachDocsSyncer:
         with local_transaction(self.project_root, [self.hash_dir], "自動リネームの紐付け変更"):
             for old, new_name in pairs:
                 self.move_tracking(old, new_name, mapping)
-                progress(f"  リネーム検出: {old} → {new_name}")
+                progress(tr("  リネーム検出: {0} → {1}", "  Rename detected: {0} → {1}").format(old, new_name))
         return mapping
 
     def _check_remote_conflict(self, filename, eid):
         result = self.inspect(filename, eid)
         if result["state"] in ("競合", "取得待ち", "基準情報なし", "リモート削除", "確認失敗"):
-            raise ConflictError(f"{filename}: {result['state']}。esync diff で確認し、pull または --force を選択してください")
+            raise ConflictError(tr(
+                "{0}: {1}。esync diff で確認し、pull または --force を選択してください",
+                "{0}: {1}. Run esync diff, then choose pull or --force.",
+            ).format(filename, state_label(result['state'])))
 
     def dry_run(self, only=None, prune_attachments=False):
         """添付整理指定時はリネーム・未完了 ID をメモリ内で補い、追跡記事の添付を読む。
@@ -2362,7 +2458,8 @@ class EachDocsSyncer:
         if not md_files:
             if self._load_excluded() and self.docs_dir.is_dir():
                 return 0
-            raise FileNotFoundError(f"{self.docs_dir} に {self.target.pattern} に一致するファイルがありません")
+            raise FileNotFoundError(tr("{0} に {1} に一致するファイルがありません",
+                                       "No files matching {1} in {0}.").format(self.docs_dir, self.target.pattern))
         if prune_attachments and self.target.attachments_dir and prune_preview is None:
             prune_preview = self.dry_run(only=only, prune_attachments=True)
         preview_by_name = {doc["filename"]: doc for doc in prune_preview or ()}
@@ -2373,16 +2470,21 @@ class EachDocsSyncer:
             body = source.read_text(encoding="utf-8").strip()
             assets_hash = self._compute_assets_hash(body, name)
             if self.preview_token(source, planned.get(name), body, assets_hash, planned, self.link_targets(planned)) != expected_preview:
-                raise ConflictError("送信先または文書の内容が変わりました。差分を開き直してください")
+                raise ConflictError(tr("送信先または文書の内容が変わりました。差分を開き直してください",
+                                       "The destination or document changed. Reopen the diff."))
         mapping = self._load_mapping()
         pending = self._pending()
         unknown = [name for name, item in pending.items() if not item.get("eid")]
         if unknown:
-            raise ConflictError(f"作成結果が不明です: {', '.join(unknown)}。esync list で確認し、linkでIDを確定してください")
+            raise ConflictError(tr(
+                "作成結果が不明です: {0}。esync list で確認し、linkでIDを確定してください",
+                "Unknown creation outcome: {0}. Check with esync list and confirm the ID with esync link.",
+            ).format(', '.join(unknown)))
         for name, item in pending.items():
             if item.get("eid") and name not in mapping:
                 if item["eid"] in mapping.values():
-                    raise ConflictError("未完了の作成IDが別文書に紐付いています")
+                    raise ConflictError(tr("未完了の作成IDが別文書に紐付いています",
+                                           "A pending creation ID is linked to a different document."))
                 mapping[name] = item["eid"]
                 self._save_mapping(mapping)
         mapping = self._detect_renames(mapping, md_files, self.entity)
@@ -2396,7 +2498,8 @@ class EachDocsSyncer:
             preview = preview_by_name.get(f.name, {})
             if "error" in preview:
                 self.failures += 1
-                progress(f"  [{f.stem}] 添付削除の事前確認に失敗: {preview['error']}", warning=True)
+                progress(tr("  [{0}] 添付削除の事前確認に失敗: {1}",
+                            "  [{0}] Could not preview attachment deletions: {1}").format(f.stem, preview['error']), warning=True)
                 continue
             result = self.inspect(f.name, eid)
             if expected_preview is not None:
@@ -2404,7 +2507,8 @@ class EachDocsSyncer:
                 assets_hash = self._compute_assets_hash(result["body"], f.name, observed=result["reviewed_assets"])
                 result["reviewed_links"] = self.link_targets(mapping)
                 if self.preview_token(f, eid, result["body"], assets_hash, mapping, result["reviewed_links"]) != expected_preview:
-                    raise ConflictError("送信先または文書の内容が変わりました。差分を開き直してください")
+                    raise ConflictError(tr("送信先または文書の内容が変わりました。差分を開き直してください",
+                                           "The destination or document changed. Reopen the diff."))
             else:
                 self._compute_assets_hash(result["body"], f.name)
             result["preview_prune_ids"] = {u["id"] for u in preview.get("prune_candidates", [])
@@ -2414,8 +2518,9 @@ class EachDocsSyncer:
                 observed_entities.append(result["data"])
             if state in ("確認失敗", "リモート削除"):
                 self.failures += 1
-                reason = "eLabFTW で記事が削除されています（push では作り直しません）" if state == "リモート削除" else result.get("error", "")
-                progress(f"  [{f.stem}] {state}: {reason}", warning=True)
+                reason = tr("eLabFTW で記事が削除されています（push では作り直しません）",
+                            "The entry was deleted from eLabFTW. Push will not recreate it.") if state == "リモート削除" else result.get("error", "")
+                progress(f"  [{f.stem}] {state_label(state)}: {reason}", warning=True)
                 self._print_next_actions(state, f.name, eid)
                 continue
             owned = pending.get(f.name, {})
@@ -2437,7 +2542,11 @@ class EachDocsSyncer:
                     for r in body_receipts:
                         entry = uploads_by_id.get(r["id"], {})
                         if not entry.get("long_name") or entry.get("storage") in (None, ""):
-                            raise ConflictError(f"受領した添付 ID #{r['id']} の URL が未反映です。一覧への反映後に通常の push を再実行してください")
+                            raise ConflictError(tr(
+                                "受領した添付 ID #{0} の URL が未反映です。一覧への反映後に通常の push を再実行してください",
+                                "The URL for attachment ID #{0} returned by the server is missing. Retry "
+                                "a regular push once the URL appears in the list.",
+                            ).format(r['id']))
                     additions = [self._verify_uploaded_attachment(eid, result.get("uploads", []), r) for r in receipts]
                     recorded = {u["id"]: u for u in owned["guard"]["uploads"]}
                     for added in additions:
@@ -2445,13 +2554,20 @@ class EachDocsSyncer:
                     expected_uploads = sorted(recorded.values(), key=lambda u: str(u["id"]))
                     expected_guard = {**owned["guard"], "uploads": expected_uploads}
                     if not self._guard_matches({**owned, "guard": expected_guard}, current_guard):
-                        raise ConflictError("添付の照合待ちの間にリモート情報が変更されたため、自動では再開しません")
+                        raise ConflictError(tr(
+                            "添付の照合待ちの間にリモート情報が変更されたため、自動では再開しません",
+                            "Remote data changed while awaiting attachment verification. Automatic resume "
+                            "stopped.",
+                        ))
                     result["confirmed_upload_ids"] = {r["id"]: r for r in receipts}
                     # 再実行でも URL が確定するまで受領記録を使えるよう、ここではディスクから消さない。
                     owned = {**owned, "guard": expected_guard}
                 except Exception as exc:
                     self.failures += 1
-                    progress(f"  [{f.stem}] 添付検証を再開できません: {_error_text(self.client, exc)}。diffで確認してください",
+                    progress(tr(
+                        "  [{0}] 添付検証を再開できません: {1}。diffで確認してください",
+                        "  [{0}] Cannot resume attachment verification: {1}. Run esync diff to review.",
+                    ).format(f.stem, _error_text(self.client, exc)),
                              warning=True)
                     self._print_next_actions("再開不可", f.name, eid)
                     continue
@@ -2460,25 +2576,30 @@ class EachDocsSyncer:
                 for version in self._resume_versions(owned)))
             if not force and owned and not resuming:
                 self.failures += 1
-                progress(f"  [{f.stem}] 前回の push が途中で止まった後に eLabFTW 側が変更されたため、自動では再開しません", warning=True)
+                progress(tr(
+                    "  [{0}] 前回の push が途中で止まった後に eLabFTW 側が変更されたため、自動では再開しません",
+                    "  [{0}] The eLabFTW entry changed after the last interrupted push. Automatic resume "
+                    "stopped.",
+                ).format(f.stem), warning=True)
                 mismatch = self._resume_mismatch(owned, eid, result["data"], current_guard)
                 if mismatch:
-                    progress(f"    前回の同期記録と異なる項目: {', '.join(mismatch)}")
+                    progress(tr("    前回の同期記録と異なる項目: {0}",
+                                "    Fields that differ from the last sync record: {0}").format(', '.join(mismatch)))
                 self._print_next_actions("再開不可", f.name, eid)
                 continue
             if state == "競合マーカーあり":
                 self.failures += 1
-                progress(f"  [{f.stem}] 競合マーカーが残っています", warning=True)
+                progress(tr("  [{0}] 競合マーカーが残っています", "  [{0}] Unresolved conflict markers remain.").format(f.stem), warning=True)
                 self._print_next_actions(state, f.name, eid)
                 continue
             if not force and not resuming and state in ("競合", "取得待ち", "基準情報なし"):
                 self.failures += 1
-                progress(f"  [{f.stem}] {state}のため送信しません", warning=True)
+                progress(tr("  [{0}] {1}のため送信しません", "  [{0}] Push skipped: {1}").format(f.stem, state_label(state)), warning=True)
                 self._print_next_actions(state, f.name, eid)
                 continue
             if not force and not prune_attachments and not resuming and state == "最新":
                 self.skipped += 1
-                progress(f"  [{f.stem}] 変更なし（スキップ）")
+                progress(tr("  [{0}] 変更なし（スキップ）", "  [{0}] No changes (skipped)").format(f.stem))
                 continue
             jobs.append((f, result, resuming))
 
@@ -2501,12 +2622,19 @@ class EachDocsSyncer:
             try:
                 category_id = self._resolve_target_category(observed_entities)
             except ValueError as exc:
-                progress(f"  カテゴリを解決できないため、カテゴリの設定が必要な文書の同期を中止しました: {_error_text(self.client, exc)}", warning=True)
+                progress(tr(
+                    "  カテゴリを解決できないため、カテゴリの設定が必要な文書の同期を中止しました: {0}",
+                    "  Could not resolve the category. Stopping sync for documents that require it: {0}",
+                ).format(_error_text(self.client, exc)), warning=True)
                 kept = []
                 for job in jobs:
                     if needs_meta(*job):
                         self.failures += 1
-                        progress(f"  [{job[0].stem}] カテゴリ未解決のためスキップ（eLabFTW は変更していません）", warning=True)
+                        progress(tr(
+                            "  [{0}] カテゴリ未解決のためスキップ（eLabFTW は変更していません）",
+                            "  [{0}] Skipped because the category is unresolved. No changes were made to "
+                            "eLabFTW.",
+                        ).format(job[0].stem), warning=True)
                     else:
                         kept.append(job)
                 jobs = kept
@@ -2514,13 +2642,18 @@ class EachDocsSyncer:
             if result["entity_id"] is None:
                 receipt = self._receipt_path(f.name)
                 if receipt.exists():
-                    raise ConflictError(f"{f.name}: 過去の作成記録があります。listで確認後、linkまたはlink --newで解決してください")
+                    raise ConflictError(tr(
+                        "{0}: 過去の作成記録があります。listで確認後、linkまたはlink --newで解決してください",
+                        "{0}: A creation record already exists. Check with esync list, then use esync "
+                        "link or esync link --new.",
+                    ).format(f.name))
                 write_json(receipt, {"filename": f.name, "eid": None})
                 pending[f.name] = {"eid": None}
                 self._save_pending(pending)
                 eid = self._create_entity(resolve_title(result["body"], f.name, self.target))
                 if not isinstance(eid, int) or eid <= 0 or eid in mapping.values():
-                    raise RuntimeError("新規作成IDを取得できませんでした。listとlinkで確認してください")
+                    raise RuntimeError(tr("新規作成IDを取得できませんでした。listとlinkで確認してください",
+                                          "Could not obtain the new entry ID. Check with esync list and esync link."))
                 write_json(receipt, {"filename": f.name, "eid": eid})
                 pending[f.name] = {"eid": eid, "expected": {"body": "", "title": ""}}
                 self._save_pending(pending)
@@ -2532,10 +2665,12 @@ class EachDocsSyncer:
                 except Exception as exc:
                     self.failures += 1
                     result["creation_read_failed"] = True
-                    progress(f"  [{f.stem}] #{eid} を作成しましたが、本文更新前の取得に失敗しました: "
-                             f"{_error_text(self.client, exc)}", warning=True)
+                    progress(tr(
+                        "  [{0}] #{1} を作成しましたが、本文更新前の取得に失敗しました: {2}",
+                        "  [{0}] Created #{1} but could not retrieve it before updating the body: {2}",
+                    ).format(f.stem, eid, _error_text(self.client, exc)), warning=True)
                     continue
-                progress(f"  [{f.stem}] #{eid} を新規作成しました")
+                progress(tr("  [{0}] #{1} を新規作成しました", "  [{0}] Created #{1}").format(f.stem, eid))
         links = self.link_targets(mapping) if jobs else None
         for f, result, resuming in jobs:
             if result.get("creation_read_failed"):
@@ -2570,7 +2705,10 @@ class EachDocsSyncer:
                 def check_download_urls(uploads):
                     available = {u["id"]: upload_url(self.client.base_url, u) for u in uploads}
                     if any(available.get(uid) != url for uid, url in used_urls.items()):
-                        raise ConflictError("本文に使う添付 URL が変わりました。eLabFTW の添付一覧を確認してください")
+                        raise ConflictError(tr(
+                            "本文に使う添付 URL が変わりました。eLabFTW の添付一覧を確認してください",
+                            "An attachment URL used in the body changed. Check the eLabFTW attachment list.",
+                        ))
 
                 preferred = result.get("confirmed_upload_ids", set())
                 body = _rewrite_images(raw_body, self.entity, eid, self.client, f.parent, self.project_root, strict=True, stale_out=stale_uploads, uploaded=uploaded, verified=verified_body, record=record_body_upload, preferred=preferred, used_urls=used_urls)
@@ -2582,7 +2720,8 @@ class EachDocsSyncer:
                 expected = {"body": body, "title": resolve_title(raw_body, f.name, self.target), "content_type": 2 if self.target.body_format == "md" else 1}
                 expected_links = _attachment_links(body, expected["content_type"]) if used_urls else {}
                 if any(not expected_links[url] for url in used_urls.values()):
-                    raise ConflictError("本文の添付リンクを確認できません。Markdown のリンク記法を確認してください")
+                    raise ConflictError(tr("本文の添付リンクを確認できません。Markdown のリンク記法を確認してください",
+                                           "Could not verify attachment links in the body. Check the Markdown link syntax."))
                 before = {key: previous.get(key) for key in expected}
                 guard = {k: v for k, v in self._remote_signature(previous, self.client.list_uploads(self.entity, eid)).items() if k not in ("body", "title", "content_type")}
                 # 本文のリンクを書き換える間に既存の添付が変わった場合は削除・本文更新を止める。
@@ -2593,12 +2732,17 @@ class EachDocsSyncer:
                 for uid, (name, size, digest) in uploaded.items():
                     entry = current.get(uid)
                     if not entry or entry["real_name"] != name or int(entry["filesize"] or 0) != size:
-                        raise ConflictError("送信した本文用添付の名前・サイズを確認できません")
+                        raise ConflictError(tr(
+                            "送信した本文用添付の名前・サイズを確認できません",
+                            "Could not verify the name and size of an uploaded attachment referenced in "
+                            "the body.",
+                        ))
                     stored_hash = upload_sha256(entry)
                     if not stored_hash:
                         stored_hash = self.client.upload_digest(entity_type=self.entity, entity_id=eid, upload_id=uid)
                     if stored_hash != digest:
-                        raise ConflictError("送信した本文用添付の内容が一致しません")
+                        raise ConflictError(tr("送信した本文用添付の内容が一致しません",
+                                               "The contents of an uploaded attachment referenced in the body do not match."))
                 if stale_uploads:
                     previously_linked = _linked_article_upload_ids(result.get("uploads", []), previous.get("body"),
                                                                    previous.get("content_type"), self.client.base_url,
@@ -2608,7 +2752,11 @@ class EachDocsSyncer:
                         owned_ids.update(pending[f.name].get("cleanup_ids", []))
                     stale_uploads = [uid for uid in stale_uploads if uid not in uploaded and uid in owned_ids]
                 if current_originals != initial_uploads or set(current) != initial_ids | set(uploaded) or not set(stale_uploads) <= initial_ids:
-                    raise ConflictError("本文の添付を準備している間にリモート添付が変更されました。diffで確認してください")
+                    raise ConflictError(tr(
+                        "本文の添付を準備している間にリモート添付が変更されました。diffで確認してください",
+                        "Remote attachments changed while preparing attachments for the body. Run esync "
+                        "diff to review.",
+                    ))
                 meta_changed = needs_meta(f, result, resuming)
                 links_changed = needs_links(f, result, resuming)
                 pending[f.name] = {"eid": eid, "expected": expected, "before": before, "guard": guard,
@@ -2637,7 +2785,8 @@ class EachDocsSyncer:
                 latest = self._get_entity(eid)
                 latest_signature = self._remote_signature(latest, latest_uploads)
                 if any(latest.get(k) != v for k, v in before.items()) or any(latest_signature[k] != v for k, v in guard.items()):
-                    raise ConflictError("本文更新前にリモートが変更されました。diffで確認してください")
+                    raise ConflictError(tr("本文更新前にリモートが変更されました。diffで確認してください",
+                                           "The remote entry changed before the body update. Run esync diff to review."))
                 self._update_entity(eid, **expected)
                 def checkpoint(expected_changes=None):
                     """Confirm the predicted result, never adopt an unknown update.
@@ -2656,12 +2805,19 @@ class EachDocsSyncer:
                         if str(saved_type) == "2" and saved_body != body and _html.unescape(saved_body) == body:
                             saved_links = expected_links
                         if any(saved_links[url] < count for url, count in expected_links.items() if url in used_urls.values()):
-                            raise ConflictError("保存された本文の添付リンクを確認できません。本文と添付一覧を確認してください")
+                            raise ConflictError(tr(
+                                "保存された本文の添付リンクを確認できません。本文と添付一覧を確認してください",
+                                "Could not verify attachment links in the saved body. Check the body and "
+                                "attachment list.",
+                            ))
                     signature = self._remote_signature(observed, listed)
                     observed_guard = {k: v for k, v in signature.items() if k not in ("body", "title", "content_type")}
                     expected_guard = {**pending[f.name]["guard"], **(expected_changes or {})}
                     if observed_guard != expected_guard:
-                        raise ConflictError("同期処理中にリモートのメタデータ・添付が変更されました。diffで確認してください")
+                        raise ConflictError(tr(
+                            "同期処理中にリモートのメタデータ・添付が変更されました。diffで確認してください",
+                            "Remote metadata or attachments changed during sync. Run esync diff to review.",
+                        ))
                     pending[f.name]["guard"] = observed_guard
                     self._save_pending(pending)
                     return observed, signature["uploads"]
@@ -2672,17 +2828,22 @@ class EachDocsSyncer:
                 dropped = _dropped_angle_fragments(body, observed.get("body")) if self.target.body_format == "md" else []
                 tags_ok = _sync_tags(self.client, self.entity, eid, self.target.tags) if meta_changed else True
                 if not tags_ok:
-                    raise RuntimeError("本文更新後にタグ同期が失敗しました。リモートを確認して再実行してください")
+                    raise RuntimeError(tr("本文更新後にタグ同期が失敗しました。リモートを確認して再実行してください",
+                                          "Tag sync failed after the body was updated. Check the remote entry and retry."))
                 if meta_changed:
                     observed, _ = checkpoint({"tags": sorted(set(pending[f.name]["guard"]["tags"]) | set(self.target.tags))})
                 category_ok = _sync_category(self.client, self.entity, eid, category_id, current=observed) if meta_changed else True
                 if not category_ok:
-                    raise RuntimeError("本文更新後にカテゴリ同期が失敗しました。リモートを確認して再実行してください")
+                    raise RuntimeError(tr(
+                        "本文更新後にカテゴリ同期が失敗しました。リモートを確認して再実行してください",
+                        "Category sync failed after the body was updated. Check the remote entry and retry.",
+                    ))
                 if meta_changed:
                     checkpoint({"category": _category_value(category_id)} if category_id is not None else None)
                 links_ok = _sync_links(self.client, self.entity, eid, self.target.links) if links_changed else True
                 if not links_ok:
-                    raise RuntimeError("本文更新後にリンク同期が失敗しました。リモートを確認して再実行してください")
+                    raise RuntimeError(tr("本文更新後にリンク同期が失敗しました。リモートを確認して再実行してください",
+                                          "Link sync failed after the body was updated. Check the remote entry and retry."))
                 prune_ids = set()
                 if planned_prune and directory.is_dir():
                     local_names = {p.name for p in directory.iterdir() if p.is_file()}
@@ -2702,9 +2863,13 @@ class EachDocsSyncer:
                 check_download_urls(uploads)
                 actual = self._remote_signature(data, uploads)
                 if any(data.get(k) != v for k, v in pending[f.name]["stored"].items()):
-                    raise ConflictError("完了確認時にリモート本文が変更されました")
+                    raise ConflictError(tr("完了確認時にリモート本文が変更されました", "The remote body changed during final verification."))
                 if any(actual[k] != pending[f.name]["guard"][k] for k in ("category", "tags", "uploads")):
-                    raise ConflictError("完了確認時にリモートのカテゴリ・タグ・添付が期待値と異なります")
+                    raise ConflictError(tr(
+                        "完了確認時にリモートのカテゴリ・タグ・添付が期待値と異なります",
+                        "The remote category, tags or attachments differ from the expected values at "
+                        "final verification.",
+                    ))
                 base = self.remote_base(data, uploads, eid, mapping, links, f)
                 # When eLabFTW dropped <...>, record what it kept as the synced local
                 # body: the file stays "送信待ち", and pull merges instead of
@@ -2720,14 +2885,19 @@ class EachDocsSyncer:
                 sync_log.record(self.project_root / sync_log.DEFAULT_LOG_PATH, action="push", target=f.stem,
                                 entity=self.entity, entity_id=eid, files=[f.name])
                 self.updated += 1
-                progress(f"  [{f.stem}] #{eid} を更新しました")
+                progress(tr("  [{0}] #{1} を更新しました", "  [{0}] Updated #{1}").format(f.stem, eid))
                 if dropped:
                     self.failures += 1
-                    shown = ", ".join(dropped[:5]) + (f" ほか{len(dropped) - 5}件" if len(dropped) > 5 else "")
-                    progress(f"  [{f.stem}] 警告: eLabFTW が本文の <…> を削除しました: {shown}", warning=True)
-                    progress("    ローカルの原稿はそのままですが、eLabFTW 上の本文からは失われています。"
-                          "解消するまで、この文書は「送信待ち」のままになります。表記を見直して再度 push してください", warning=True)
+                    shown = ", ".join(dropped[:5]) + (tr(" ほか{0}件", " and {0} more").format(len(dropped) - 5) if len(dropped) > 5 else "")
+                    progress(tr("  [{0}] 警告: eLabFTW が本文の <…> を削除しました: {1}",
+                                "  [{0}] Warning: eLabFTW removed <…> sequences from the body: {1}").format(f.stem, shown), warning=True)
+                    progress(tr(
+                        "    ローカルの原稿はそのままですが、eLabFTW 上の本文からは失われています。解消するまで、この文書は「送信待ち」のままになります。表記を見直して再度 "
+                        "push してください",
+                        "    The local file is unchanged, but this content is missing from eLabFTW. The "
+                        "document remains pending push until you revise the notation and push again.",
+                    ), warning=True)
             except Exception as exc:
                 self.failures += 1
-                progress(f"  [{f.stem}] 同期失敗: {_error_text(self.client, exc)}", warning=True)
+                progress(tr("  [{0}] 同期失敗: {1}", "  [{0}] Sync failed: {1}").format(f.stem, _error_text(self.client, exc)), warning=True)
         return self.updated

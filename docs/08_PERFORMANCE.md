@@ -1,5 +1,7 @@
 # 性能仕様・制約
 
+[English](en/08_PERFORMANCE.md) | 日本語
+
 → [同期エンジン](07_SYNC_ENGINE.md) | [トラブルシューティング](09_TROUBLESHOOTING.md)
 
 ## 通信性能

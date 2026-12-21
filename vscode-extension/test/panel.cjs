@@ -4,6 +4,12 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const vscode = require('vscode');
+const japanese = require('../i18n').forLanguage(vscode.env.language).language === 'ja';
+const idLabel = japanese ? '記事 ID' : 'Entry ID';
+const statusLabel = japanese ? '同期状態（保存時点）' : 'Sync status (saved file)';
+const checking = japanese ? '確認中…' : 'Checking…';
+const loading = japanese ? '同期状態を取得中…' : 'Loading sync status…';
+const stale = japanese ? '（前回取得）' : ' (previous result)';
 const { StatusProvider, CurrentDocumentProvider, statusBarView } = require('../status');
 
 // 改名元の候補が変わったら古い ID を捨て、取得エラーがあっても判明した ID は表示する。
@@ -20,7 +26,7 @@ async function renameCandidates(folder, file, doc, waitForUpdate, events, curren
     const candidate = id => ({ ...doc, file: 'old' + id + '.md', path: null, entity_id: id });
     const renamed = (id, extra) => ({ documents: [{ ...doc, entity_id: id, renamed_from: 'old' + id + '.md',
         state: 'リネーム予定', ...extra }] });
-    const idOf = async () => (await current.getChildren()).find(r => r.label === '記事 ID').description;
+    const idOf = async () => (await current.getChildren()).find(r => r.label === idLabel).description;
 
     const refreshWith = async documents => {
         status.invalidate();
@@ -39,13 +45,13 @@ async function renameCandidates(folder, file, doc, waitForUpdate, events, curren
     const first = waitForUpdate();
     respond([doc, candidate(17)]);
     await first;
-    assert.equal(await idOf(), '確認中…');
+    assert.equal(await idOf(), checking);
     // 初回の照会中に候補が #17 から #42 に変わると、その照会結果は表示しない。
     await refreshWith([doc, candidate(42)]);
-    assert.equal(await idOf(), '確認中…');
+    assert.equal(await idOf(), checking);
     assert.equal(lookups.length, 1, 'do not start a second lookup while the stale one is in flight');
     await finishLookup(0, renamed(17));
-    assert.equal(await idOf(), '確認中…', 'ignore a lookup started before the candidates changed');
+    assert.equal(await idOf(), checking, 'ignore a lookup started before the candidates changed');
     assert.equal(lookups.length, 2, 'look up again only after the stale request finishes');
     await finishLookup(1, renamed(42));
     assert.equal(await idOf(), '#42');
@@ -58,7 +64,7 @@ async function renameCandidates(folder, file, doc, waitForUpdate, events, curren
     const refreshing = await status.documentsFor(file, undefined);
     assert.deepEqual(refreshing.errors, [], 'a refresh in progress is not a fetch failure');
     assert.ok(refreshing.matches.every(match => match.stale), 'results being refreshed are marked as previous');
-    assert.match(statusBarView(refreshing.matches, refreshing.errors).text, /（更新中）$/);
+    assert.match(statusBarView(refreshing.matches, refreshing.errors).text, japanese ? /（更新中）$/ : /\(refreshing\)$/);
     let refreshed = waitForUpdate();
     respond([doc, candidate(42)]);
     await refreshed;
@@ -74,45 +80,45 @@ async function renameCandidates(folder, file, doc, waitForUpdate, events, curren
     await finishLookup(3, renamed(42));
     // 候補が増えると改名先が曖昧になりうるので、確認済みの ID も表示しない。
     await refreshWith([doc, candidate(42), candidate(17)]);
-    assert.equal(await idOf(), '確認中…', 'drop the ID when another candidate appears');
+    assert.equal(await idOf(), checking, 'drop the ID when another candidate appears');
     await finishLookup(4, renamed(42, { state: undefined, error: 'HTTP 403' }));
     const rows = await current.getChildren();
-    assert.equal(rows.find(r => r.label === '記事 ID').description, '#42', 'show the ID even if fetching it failed');
+    assert.equal(rows.find(r => r.label === idLabel).description, '#42', 'show the ID even if fetching it failed');
     assert.ok(rows.find(r => r.label === 'HTTP 403'), 'keep the fetch error in its own row');
-    assert.equal(rows.find(r => r.label === '同期状態（保存時点）').description, '未追跡');
+    assert.equal(rows.find(r => r.label === statusLabel).description, japanese ? '未追跡' : 'Untracked');
 
     // 照会中に最後の候補が消えると、照会の完了を待たずに「未割り当て」を表示する。
     await refreshWith([doc, candidate(42)]);
-    assert.equal(await idOf(), '確認中…', 'the candidates shrank from #17 and #42 to #42');
+    assert.equal(await idOf(), checking, 'the candidates shrank from #17 and #42 to #42');
     assert.equal(lookups.length, 6);
     await refreshWith([doc]);
-    assert.equal(await idOf(), '未割り当て', 'show 未割り当て as soon as the last rename candidate is gone');
+    assert.equal(await idOf(), (japanese ? '未割り当て' : 'Unassigned'), 'show 未割り当て as soon as the last rename candidate is gone');
     await finishLookup(5, renamed(42));
-    assert.equal(await idOf(), '未割り当て', 'ignore the lookup started while a candidate existed');
+    assert.equal(await idOf(), (japanese ? '未割り当て' : 'Unassigned'), 'ignore the lookup started while a candidate existed');
     assert.equal(lookups.length, 6, 'do not look up a document without rename candidates');
 
     // 記事 ID の照会が失敗した後、照会し直している間は、そのエラーを前回のものと示す。
     await refreshWith([doc, candidate(42)]);
-    assert.equal(await idOf(), '確認中…');
+    assert.equal(await idOf(), checking);
     let updated = waitForUpdate();
     failures[6](new Error('差分照会失敗'));
     await updated;
     const failedRows = await current.getChildren();
     assert.ok(failedRows.find(r => r.label === '差分照会失敗'));
-    assert.equal(failedRows.find(r => r.label === '記事 ID').description, '確認できません',
+    assert.equal(failedRows.find(r => r.label === idLabel).description, (japanese ? '確認できません' : 'Unavailable'),
         'once the lookup has failed, the ID field says so until it is looked up again');
     await refreshWith([doc, candidate(42)]);
     const rechecking = await current.getChildren();
     assert.equal(lookups.length, 8, 'the same candidates are looked up again');
-    assert.ok(rechecking.find(r => r.label === '差分照会失敗（前回取得）'), 'mark the earlier lookup error as previous');
-    assert.equal(rechecking.find(r => r.label === '記事 ID').description, '確認中…',
+    assert.ok(rechecking.find(r => r.label === '差分照会失敗' + stale), 'mark the earlier lookup error as previous');
+    assert.equal(rechecking.find(r => r.label === idLabel).description, checking,
         'the ID field shows the lookup is running again, not that it failed again');
     // 記事 ID の照会と一覧の取り直しが同時に進んでいても、接尾辞は一度だけ付ける。
     status.invalidate();
     const both = await current.getChildren();
-    assert.ok(both.find(r => r.label === '同期状態を取得中…'));
-    assert.ok(both.find(r => r.label === '差分照会失敗（前回取得）'));
-    assert.ok(!both.find(r => r.label === '差分照会失敗（前回取得）（前回取得）'));
+    assert.ok(both.find(r => r.label === loading));
+    assert.ok(both.find(r => r.label === '差分照会失敗' + stale));
+    assert.ok(!both.find(r => r.label === '差分照会失敗' + stale + stale));
     updated = waitForUpdate();
     respond([doc, candidate(42)]);
     await updated;
@@ -146,13 +152,13 @@ async function refreshStates(folder, file, doc, waitForUpdate, events, currentEv
     const current = new CurrentDocumentProvider(status, () => ({ file }), currentEvents, async () => ({ documents: [] }));
     status.invalidate();
     let rows = await current.getChildren();
-    assert.ok(rows.find(r => r.label === '同期状態を取得中…'), 'show that the state is being fetched again');
-    assert.equal(rows.find(r => r.label === '同期状態（保存時点）').description, '確認失敗（前回取得）');
-    assert.ok(rows.find(r => r.label === 'HTTP 401（前回取得）'), 'a cached document error is marked as previous');
+    assert.ok(rows.find(r => r.label === loading), 'show that the state is being fetched again');
+    assert.equal(rows.find(r => r.label === statusLabel).description, (japanese ? '確認失敗' : 'Check failed') + stale);
+    assert.ok(rows.find(r => r.label === 'HTTP 401' + stale), 'a cached document error is marked as previous');
     await reply(ok([{ ...doc, state: '確認失敗', error: 'HTTP 401' }]));
     rows = await current.getChildren();
-    assert.equal(rows.find(r => r.label === '同期状態（保存時点）').description, '確認失敗');
-    assert.ok(!rows.find(r => r.label === '同期状態を取得中…'));
+    assert.equal(rows.find(r => r.label === statusLabel).description, japanese ? '確認失敗' : 'Check failed');
+    assert.ok(!rows.find(r => r.label === loading));
 
     status.invalidate();
     await status.documentsFor(file, undefined);
@@ -211,21 +217,21 @@ exports.run = async function () {
         await published;
         const rows = await current.getChildren();
         assert.ok(!rows.some(row => row.command?.command === 'esync.openArticleBeside'), '未追跡の文書には記事を開く操作を出さない');
-        assert.ok(rows.find(r => r.label === '送信する変更を確認'), 'show the ready project while other requests are pending');
+        assert.ok(rows.find(r => r.label === (japanese ? '送信する変更を確認' : 'Review Outgoing Changes')), 'show the ready project while other requests are pending');
         assert.equal(requests.filter(r => r.projectFolder === folder).length, 2, 'coalesce saves into one follow-up');
         const updated = await current.getChildren();
-        assert.equal(updated.find(r => r.label === '記事 ID').description, '#17');
+        assert.equal(updated.find(r => r.label === idLabel).description, '#17');
         // 保存による取り直しがまだ終わっていないので、状態は前回取得したものとして示す。
-        assert.equal(updated.find(r => r.label === '同期状態（保存時点）').description, 'リネーム予定（前回取得）');
-        assert.equal(updated.find(r => r.label === '送信する変更を確認').command.arguments[0].folder, folder);
-        const group = (await status.getChildren({ projectRoot: folder })).find(r => r.label === '未追跡');
+        assert.equal(updated.find(r => r.label === statusLabel).description, (japanese ? 'リネーム予定' : 'Pending rename') + stale);
+        assert.equal(updated.find(r => r.label === (japanese ? '送信する変更を確認' : 'Review Outgoing Changes')).command.arguments[0].folder, folder);
+        const group = (await status.getChildren({ projectRoot: folder })).find(r => r.label === (japanese ? '未追跡' : 'Untracked'));
         assert.equal(group.children[0].contextValue, 'esync.document');
         assert.equal(group.children[1].command, undefined);
         const refresh = waitForUpdate();
         respond(requests[2], renamed);
         await refresh;
         const previous = await current.getChildren();
-        assert.equal(previous.find(r => r.label === '記事 ID').description, '#17');
+        assert.equal(previous.find(r => r.label === idLabel).description, '#17');
         status.invalidate();
         await current.getChildren();
         const refreshedAgain = waitForUpdate();
@@ -238,8 +244,8 @@ exports.run = async function () {
         await lookupFailed;
         // 失敗した照会の間に一覧が更新されていたので、すぐに照会し直す。その間は失敗を前回のものと示す。
         const afterFailure = await current.getChildren();
-        assert.equal(afterFailure.find(r => r.label === '記事 ID').description, '確認中…');
-        assert.ok(afterFailure.find(r => r.label === '照会に失敗（前回取得）'));
+        assert.equal(afterFailure.find(r => r.label === idLabel).description, checking);
+        assert.ok(afterFailure.find(r => r.label === '照会に失敗' + stale));
         assert.equal(lookups, 3, 'look up again because the status changed during the failed lookup');
         console.log('PASS: symlink, partial refresh, coalesced saves, rename ID, failed lookup, row actions');
         const completed = waitForUpdate();

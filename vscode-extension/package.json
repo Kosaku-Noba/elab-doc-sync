@@ -1,7 +1,7 @@
 {
   "name": "esync",
   "displayName": "esync for eLabFTW",
-  "description": "Markdown の差分確認、文書単位の push、eLabFTW との同期状態の表示",
+  "description": "%description%",
   "version": "0.5.0",
   "license": "MIT",
   "publisher": "elab-doc-sync",
@@ -15,10 +15,10 @@
     "virtualWorkspaces": { "supported": false }
   },
   "activationEvents": ["onStartupFinished"],
-  "files": ["extension.js", "status.js", "articles.js", "batch.js", "cli.js", "media/esync.svg", "README.md", "LICENSE.txt"],
+  "files": ["i18n.js", "package.nls.json", "package.nls.ja.json", "README.en.md", "extension.js", "status.js", "articles.js", "batch.js", "cli.js", "media/esync.svg", "README.md", "LICENSE.txt"],
   "scripts": {
     "check": "tsc -p jsconfig.json",
-    "test": "node test/run.cjs",
+    "test": "node test/i18n.cjs && node test/run.cjs",
     "package": "vsce package --no-dependencies --out dist/",
     "prepackage": "node -e \"require('node:fs').mkdirSync('dist', { recursive: true })\""
   },
@@ -31,32 +31,32 @@
   },
   "contributes": {
     "commands": [
-      { "command": "esync.batchSync", "category": "esync", "title": "文書を選んで送信・取得", "icon": "$(checklist)" },
-      { "command": "esync.searchArticles", "category": "esync", "title": "記事を検索", "icon": "$(search)" },
-      { "command": "esync.openArticleBeside", "category": "esync", "title": "eLabFTW の記事を横に開く", "icon": "$(open-preview)" },
-      { "command": "esync.openArticle", "category": "esync", "title": "eLabFTW で開く", "icon": "$(link-external)" },
-      { "command": "esync.editArticle", "category": "esync", "title": "タグ・リンクを追加、またはメタデータを設定", "icon": "$(edit)" },
-      { "command": "esync.removeArticleEntry", "category": "esync", "title": "タグ・リンクを外す", "icon": "$(remove)" },
-      { "command": "esync.newDocument", "category": "esync", "title": "テンプレートから新規文書を作成", "icon": "$(new-file)" },
-      { "command": "esync.log", "category": "esync", "title": "同期ログを表示", "icon": "$(history)" },
-      { "command": "esync.preview", "category": "esync", "title": "この文書の差分を確認", "icon": "$(diff)" },
-      { "command": "esync.previewFromPanel", "category": "esync", "title": "この文書の差分を確認", "icon": "$(diff)" },
-      { "command": "esync.push", "category": "esync", "title": "eLabFTW に送信", "icon": "$(cloud-upload)" },
-      { "command": "esync.refresh", "category": "esync", "title": "同期状態を更新", "icon": "$(refresh)" },
-      { "command": "esync.showRemoteChanges", "category": "esync", "title": "eLabFTW 側の変更を表示", "icon": "$(cloud)" },
-      { "command": "esync.previewFromStatusBar", "category": "esync", "title": "この文書の差分を確認", "icon": "$(diff)" },
-      { "command": "esync.pull", "category": "esync", "title": "eLabFTW から取り込む", "icon": "$(cloud-download)" },
-      { "command": "esync.adoptLocal", "category": "esync", "title": "ローカルの内容で eLabFTW を上書き（push --force）" },
-      { "command": "esync.adoptRemote", "category": "esync", "title": "eLabFTW の内容でローカルを上書き（pull --force）" },
-      { "command": "esync.showBackups", "category": "esync", "title": "バックアップの一覧を表示" }
+      { "command": "esync.batchSync", "category": "esync", "title": "%command.batchSync%", "icon": "$(checklist)" },
+      { "command": "esync.searchArticles", "category": "esync", "title": "%command.searchArticles%", "icon": "$(search)" },
+      { "command": "esync.openArticleBeside", "category": "esync", "title": "%command.openArticleBeside%", "icon": "$(open-preview)" },
+      { "command": "esync.openArticle", "category": "esync", "title": "%command.openArticle%", "icon": "$(link-external)" },
+      { "command": "esync.editArticle", "category": "esync", "title": "%command.editArticle%", "icon": "$(edit)" },
+      { "command": "esync.removeArticleEntry", "category": "esync", "title": "%command.removeArticleEntry%", "icon": "$(remove)" },
+      { "command": "esync.newDocument", "category": "esync", "title": "%command.newDocument%", "icon": "$(new-file)" },
+      { "command": "esync.log", "category": "esync", "title": "%command.log%", "icon": "$(history)" },
+      { "command": "esync.preview", "category": "esync", "title": "%command.preview%", "icon": "$(diff)" },
+      { "command": "esync.previewFromPanel", "category": "esync", "title": "%command.preview%", "icon": "$(diff)" },
+      { "command": "esync.push", "category": "esync", "title": "%command.push%", "icon": "$(cloud-upload)" },
+      { "command": "esync.refresh", "category": "esync", "title": "%command.refresh%", "icon": "$(refresh)" },
+      { "command": "esync.showRemoteChanges", "category": "esync", "title": "%command.showRemoteChanges%", "icon": "$(cloud)" },
+      { "command": "esync.previewFromStatusBar", "category": "esync", "title": "%command.preview%", "icon": "$(diff)" },
+      { "command": "esync.pull", "category": "esync", "title": "%command.pull%", "icon": "$(cloud-download)" },
+      { "command": "esync.adoptLocal", "category": "esync", "title": "%command.adoptLocal%" },
+      { "command": "esync.adoptRemote", "category": "esync", "title": "%command.adoptRemote%" },
+      { "command": "esync.showBackups", "category": "esync", "title": "%command.showBackups%" }
     ],
     "viewsContainers": {
       "activitybar": [{ "id": "esync", "title": "esync", "icon": "media/esync.svg" }]
     },
     "views": {
       "esync": [
-        { "id": "esync.current", "name": "開いている文書", "when": "esync.hasProjects" },
-        { "id": "esync.status", "name": "プロジェクト全体の同期一覧", "when": "esync.hasProjects" }
+        { "id": "esync.current", "name": "%view.current%", "when": "esync.hasProjects" },
+        { "id": "esync.status", "name": "%view.status%", "when": "esync.hasProjects" }
       ]
     },
     "menus": {
@@ -109,13 +109,13 @@
           "type": "string",
           "default": "esync",
           "scope": "machine",
-          "description": "esync CLI の実行ファイル名または絶対パス。"
+          "description": "%setting.executable%"
         },
         "esync.timeoutSeconds": {
           "type": "number",
           "default": 120,
           "minimum": 0,
-          "description": "同期状態や差分の取得を打ち切るまでの秒数。0 にすると打ち切りません。push でも送信前の差分確認にはこの秒数を適用し、送信開始後は時間で打ち切りません。起動時の版の確認は 30 秒で打ち切ります。"
+          "description": "%setting.timeoutSeconds%"
         }
       }
     }

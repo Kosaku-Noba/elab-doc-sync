@@ -1,5 +1,7 @@
 # esync操作マニュアル
 
+[English](guide.en.md) | 日本語
+
 VS Code 拡張 0.5.0 ／ esync CLI 1.5.0。実画面で、差分の確認、送信、取り込み、競合解消を説明します。
 
 [PDF版を開く（全8ページ、拡張 0.3.0・0.4.1 の画面と 0.5.0 の追加機能を収録）](esync-guide/esync-vscode-guide.pdf)

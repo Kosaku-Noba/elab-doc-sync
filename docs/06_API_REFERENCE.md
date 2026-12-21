@@ -1,5 +1,7 @@
 # API リファレンス
 
+[English](en/06_API_REFERENCE.md) | 日本語
+
 → [同期エンジン](07_SYNC_ENGINE.md) | [CLI リファレンス](05_CLI_REFERENCE.md)
 
 本パッケージは CLI ツールとして設計されており（単一プロセス・単一スレッド）、ライブラリとしての利用は想定していない。`elab_doc_sync` のトップレベルで公開しているのは `ELabFTWClient`、`EachDocsSyncer`、`ConflictError`、`load_config`、`Config`、`TargetConfig`、`sync_log` のみ。以下の `_` で始まる関数は内部実装で、予告なく変わる。
